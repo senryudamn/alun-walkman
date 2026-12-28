@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Readable } from 'node:stream';
 import YTMusic from 'ytmusic-api';
@@ -54,19 +55,31 @@ function resolveFfmpegBinary() {
 
 function resolveYtDlpBinary() {
   if (process.env.ALUN_YTDLP_PATH && fs.existsSync(process.env.ALUN_YTDLP_PATH)) {
-    return process.env.ALUN_YTDLP_PATH;
+    return { bin: process.env.ALUN_YTDLP_PATH, bundled: false };
   }
-  if (process.resourcesPath) {
-    const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
-    const candidate = path.join(process.resourcesPath, 'bin', binName);
-    if (fs.existsSync(candidate)) return candidate;
+  const serverDir = path.dirname(fileURLToPath(import.meta.url));
+  const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+  const candidates = [
+    process.env.ALUN_RESOURCES_DIR
+      ? path.join(process.env.ALUN_RESOURCES_DIR, 'bin', binName)
+      : '',
+    process.resourcesPath ? path.join(process.resourcesPath, 'bin', binName) : '',
+    path.resolve(serverDir, '..', '..', 'bin', binName),
+    path.resolve(serverDir, '..', 'build', 'bin', process.platform, binName),
+  ].filter(Boolean);
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return { bin: candidate, bundled: true };
+    }
   }
-  return 'yt-dlp';
+  return { bin: 'yt-dlp', bundled: false };
 }
 
 const FFMPEG_INFO = resolveFfmpegBinary();
 const FFMPEG_BIN = FFMPEG_INFO.bin;
-const YTDLP_BIN = resolveYtDlpBinary();
+const YTDLP_INFO = resolveYtDlpBinary();
+const YTDLP_BIN = YTDLP_INFO.bin;
 
 async function probeBinary(binPath, args) {
   try {
@@ -299,6 +312,55 @@ async function findEmbeddableFallbacks(query, excludeIds = []) {
 }
 
 async function importYoutubePlaylist(playlistUrl) {
+  // 1. Try native InnerTube playlist fetch first (fast, zero external process)
+  try {
+    const listMatch = /[?&]list=([a-zA-Z0-9_-]+)/.exec(playlistUrl);
+    const listId = listMatch?.[1];
+    if (listId) {
+      const yt = await getInnerTube();
+      const pl = await yt.getPlaylist(listId);
+      const playlistTitle = String(pl?.info?.title || 'Playlist Impor');
+      const items = Array.isArray(pl?.items) ? pl.items : [];
+      const nativeItems = items
+        .slice(0, 60)
+        .map((row) => {
+          const videoId = String(row?.content_id || row?.id || '').trim();
+          const rawTitle = String(
+            row?.metadata?.title?.text || row?.title?.text || row?.title || ''
+          ).trim();
+          const rawAuthor = String(
+            row?.metadata?.metadata?.metadata_rows?.[0]?.metadata_parts?.[0]?.text?.text ||
+              row?.author?.name ||
+              'Artis Katalog'
+          ).trim();
+          const durationSec = Number(row?.duration?.seconds || 0);
+          if (!videoId || !rawTitle) return null;
+          return {
+            videoId,
+            title: sanitizeTrackTitle(rawTitle),
+            artist: sanitizeArtistName(rawAuthor),
+            album: playlistTitle,
+            durationSec: Number.isFinite(durationSec) && durationSec > 0 ? Math.round(durationSec) : 210,
+            coverUrl: `/api/yt/thumb?id=${encodeURIComponent(videoId)}`,
+            isOfficial: true,
+          };
+        })
+        .filter(Boolean);
+
+      if (nativeItems.length > 0) {
+        return {
+          playlistTitle,
+          sourceKind: 'youtube-playlist',
+          requestedCount: items.length,
+          items: nativeItems,
+        };
+      }
+    }
+  } catch {
+    // Fallback cleanly to bundled yt-dlp below
+  }
+
+  // 2. Bundled yt-dlp fallback
   const { stdout } = await execFileAsync(
     YTDLP_BIN,
     ['--flat-playlist', '--dump-single-json', '--no-warnings', playlistUrl],
@@ -839,6 +901,7 @@ const server = http.createServer(async (req, res) => {
       ffmpegAvailable,
       ffmpegBundled: FFMPEG_INFO.bundled,
       ytdlpAvailable,
+      ytdlpBundled: YTDLP_INFO.bundled,
       downloadDir: DOWNLOAD_DIR,
     });
     return;

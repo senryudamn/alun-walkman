@@ -16,6 +16,8 @@
     "sync-server": "node server/sync-server.mjs",
     "desktop": "npm run build && electron .",
     "desktop:dev": "electron .",
+    "ensure:ytdlp": "node tools/ensure-ytdlp.mjs",
+    "predist:win": "node tools/ensure-ytdlp.mjs",
     "dist:win": "npm run build && electron-builder --win",
     "dist:dir": "npm run build && electron-builder --win --dir"
   },
@@ -75,7 +77,16 @@
         }
       ],
       "icon": "build/icon.ico",
-      "artifactName": "ALUN-Walkman-3D-${version}-win-${arch}.${ext}"
+      "artifactName": "ALUN-Walkman-3D-${version}-win-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "build/bin/win32",
+          "to": "bin",
+          "filter": [
+            "yt-dlp.exe"
+          ]
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,

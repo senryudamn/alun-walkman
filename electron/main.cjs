@@ -99,7 +99,13 @@ async function ensureBackendServer() {
       ? unpackedEntry
       : path.join(__dirname, '..', 'server', 'sync-server.mjs');
   backendProc = spawn(process.execPath, [serverEntry], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HOST: '127.0.0.1', PORT: '8787' },
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
+      ALUN_RESOURCES_DIR: process.resourcesPath || '',
+      HOST: '127.0.0.1',
+      PORT: '8787',
+    },
     stdio: 'ignore',
     windowsHide: true,
   });

@@ -325,6 +325,7 @@ export interface SystemCapabilities {
   ffmpegAvailable: boolean;
   ffmpegBundled: boolean;
   ytdlpAvailable: boolean;
+  ytdlpBundled?: boolean;
   downloadDir: string;
 }
 

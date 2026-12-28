@@ -4,6 +4,7 @@ dist/
 dist-electron/
 release/
 out/
+build/bin/
 
 # Desktop installers & archives
 *.exe

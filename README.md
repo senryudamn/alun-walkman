@@ -22,11 +22,7 @@ ALUN is a desktop music player built with React, Three.js, Web Audio DSP, and El
 2. Download either:
    - `ALUN-Walkman-3D-<version>-win-x64.exe` (standard Windows installer with Start Menu and Desktop shortcuts)
    - `ALUN-Walkman-3D-<version>-portable-x64.exe` (standalone portable executable)
-3. Launch ALUN. Audio playback, search, 3D Walkman controls, and `ffmpeg` offline MP3 conversion work right out of the box.
-4. *(Optional for YouTube playlist URL import)* Install `yt-dlp` on your system if you plan to import YouTube playlist URLs:
-   ```powershell
-   winget install yt-dlp.yt-dlp
-   ```
+3. Launch ALUN. Audio playback, search, 3D Walkman controls, YouTube & Spotify playlist URL import, and offline MP3 downloads (`ffmpeg` + standalone `yt-dlp`) are built into the Windows installer and work out of the box.
 
 ### Option 2: Build from Source
 
@@ -81,7 +77,7 @@ alun-walkman/
 │   ├── components/        # 3D Walkman stage, 3D rack/inspector, panels, boot animation
 │   ├── i18n/              # Indonesian & English translation dictionaries and context
 │   └── services/          # Catalog API client, LRC parser, Rewind stats, local storage
-└── tools/                 # SVG-to-PNG/ICO desktop icon rasterizer
+└── tools/                 # SVG-to-PNG/ICO icon rasterizer & bundled yt-dlp fetcher
 ```
 
 ## Network Dependencies
