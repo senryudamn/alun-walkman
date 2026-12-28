@@ -1,5 +1,5 @@
 import { SKIN_ORDER } from '../audio/cassetteSkins';
-import type { LyricLine, Track } from '../types/music';
+import type { AppUpdateInfo, LyricLine, Track } from '../types/music';
 import { parseLrc, plainTextToLyrics } from './lrc';
 
 interface YtSearchItem {
@@ -154,6 +154,7 @@ export async function fetchSyncedLyrics(
 export interface PlaylistImportResult {
   playlistTitle: string;
   sourceKind: string;
+  sourceUrl?: string;
   requestedCount: number;
   tracks: Track[];
 }
@@ -183,6 +184,7 @@ export async function importPlaylistCatalog(payload: {
   return {
     playlistTitle: body.playlistTitle || 'Mixtape Impor',
     sourceKind: body.sourceKind || 'playlist',
+    sourceUrl: payload.url?.trim() || undefined,
     requestedCount: body.requestedCount ?? items.length,
     tracks: items.filter((i) => Boolean(i.videoId)).map((i, idx) => mapServerItemToTrack(i, idx, base)),
   };
@@ -269,6 +271,27 @@ export async function openPcDownloadFolder(): Promise<void> {
   await fetch(`${base}/api/local-library/open-folder`, { method: 'POST' });
 }
 
+export async function deletePcLocalFile(fileName: string): Promise<void> {
+  const base = getApiBaseUrl();
+  const res = await fetch(
+    `${base}/api/local-library/file?name=${encodeURIComponent(fileName)}`,
+    { method: 'DELETE' }
+  );
+  if (!res.ok) {
+    throw new Error(`Gagal menghapus file offline (${res.status}).`);
+  }
+}
+
+export async function checkAppUpdates(): Promise<AppUpdateInfo> {
+  const base = getApiBaseUrl();
+  const res = await fetch(`${base}/api/app/update-check`);
+  const body = (await res.json()) as AppUpdateInfo & { error?: string };
+  if (!res.ok) {
+    throw new Error(body.error || 'Gagal memeriksa update GitHub.');
+  }
+  return body;
+}
+
 export interface RecommendationPreset {
   id: string;
   label: string;
@@ -322,6 +345,7 @@ export function getAudioBackupZipDownloadUrl(): string {
 }
 
 export interface SystemCapabilities {
+  version?: string;
   ffmpegAvailable: boolean;
   ffmpegBundled: boolean;
   ytdlpAvailable: boolean;

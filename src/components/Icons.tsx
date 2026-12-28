@@ -18,29 +18,24 @@ const baseProps = (size: number, className?: string) => ({
   'aria-hidden': true as const,
 });
 
-/** Geometric crest mark for ALUN: Walkman window + "A" structural bridge + copper acoustic ribbon */
+/** Geometric Walkman crest mark for ALUN: dual-tone TPS-L2 Walkman silhouette with twin spools & protruding keys */
 export const AlunMark: React.FC<IconProps> = ({ size = 24, className }) => (
   <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} aria-hidden="true">
-    <rect x="1.5" y="1.5" width="29" height="29" rx="7" fill="#181B20" stroke="currentColor" strokeWidth="1.5" opacity="0.92" />
-    <circle cx="25.5" cy="6.5" r="1.35" fill="var(--accent)" />
-    <path
-      d="M10.8 21.2 L15 10.6 Q16 8.4 17 10.6 L21.2 21.2"
-      stroke="#F2EFE9"
-      strokeWidth="2.3"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <path
-      d="M7 16.4 H12 C14.2 16.4 14.6 13.8 16 13.8 C17.4 13.8 17.8 16.4 20 16.4 H25"
-      stroke="var(--accent)"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <circle cx="10.8" cy="21.2" r="2.6" fill="#181B20" stroke="#F2EFE9" strokeWidth="1.2" />
-    <circle cx="21.2" cy="21.2" r="2.6" fill="#181B20" stroke="#F2EFE9" strokeWidth="1.2" />
-    <circle cx="10.8" cy="21.2" r="0.9" fill="var(--accent)" />
-    <circle cx="21.2" cy="21.2" r="0.9" fill="var(--accent)" />
+    <rect x="7.5" y="1.5" width="5" height="2.4" rx="0.9" fill="var(--accent)" />
+    <rect x="25.2" y="9.5" width="3" height="5.2" rx="1" fill="var(--accent)" />
+    <rect x="25.2" y="15.8" width="2.4" height="3.8" rx="0.8" fill="#B5B1A8" />
+    <rect x="25.2" y="20.4" width="2.4" height="3.8" rx="0.8" fill="#8C94A3" />
+    <rect x="4.8" y="3.2" width="21.4" height="27" rx="3" fill="#12161E" />
+    <path d="M17.5 3.8 H23.6 Q25.6 3.8 25.6 5.8 V27.6 Q25.6 29.6 23.6 29.6 H17.5 Z" fill="#EAE6DC" />
+    <path d="M7.4 3.8 H19.4 V29.6 H7.4 Q5.4 29.6 5.4 27.6 V5.8 Q5.4 3.8 7.4 3.8 Z" fill="#1B3D6E" />
+    <circle cx="17.5" cy="6.6" r="0.95" fill="#FF4B2B" />
+    <rect x="8.8" y="7.8" width="8.2" height="15.6" rx="1.6" fill="#0D1016" stroke="#4D5B70" strokeWidth="0.7" />
+    <circle cx="12.9" cy="11.9" r="2.1" fill="#1B202A" stroke="#F2EFE9" strokeWidth="0.9" />
+    <circle cx="12.9" cy="19.3" r="2.1" fill="#1B202A" stroke="#F2EFE9" strokeWidth="0.9" />
+    <circle cx="12.9" cy="11.9" r="0.75" fill="var(--accent)" />
+    <circle cx="12.9" cy="19.3" r="0.75" fill="var(--accent)" />
+    <rect x="21.2" y="8.4" width="2.6" height="7.4" rx="1" fill="#212630" />
+    <rect x="21.5" y="9.4" width="2" height="2.8" rx="0.6" fill="var(--accent)" />
   </svg>
 );
 

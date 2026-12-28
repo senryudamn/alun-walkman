@@ -12,6 +12,7 @@ interface MixtapeBuilderTabProps {
   onUpdateMixtape: (m: MixtapeCollection) => void;
   onDeleteMixtape: (id: string) => void;
   onPlayTrack: (track: Track) => void;
+  onPlayAllTracks?: (title: string, tracks: Track[]) => void;
 }
 
 export const MixtapeBuilderTab: React.FC<MixtapeBuilderTabProps> = ({
@@ -21,6 +22,7 @@ export const MixtapeBuilderTab: React.FC<MixtapeBuilderTabProps> = ({
   onUpdateMixtape,
   onDeleteMixtape,
   onPlayTrack,
+  onPlayAllTracks,
 }) => {
   const { t } = useI18n();
   const [selectedId, setSelectedId] = useState<string>(() => mixtapes[0]?.id || '');
@@ -157,9 +159,26 @@ export const MixtapeBuilderTab: React.FC<MixtapeBuilderTabProps> = ({
       <div className="section-head">
         <span className="section-title">{t.mixtapePanel.heading}</span>
         {activeMixtape && (
-          <button type="button" className="chip-btn active" onClick={exportJCardPng}>
-            {t.mixtapePanel.exportJCard}
-          </button>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {onPlayAllTracks && (sideAStats?.tracks.length || sideBStats?.tracks.length) ? (
+              <button
+                type="button"
+                className="btn btn-accent"
+                style={{ minHeight: 32, padding: '0 10px', fontSize: '0.78rem' }}
+                onClick={() =>
+                  onPlayAllTracks(activeMixtape.title, [
+                    ...(sideAStats?.tracks ?? []),
+                    ...(sideBStats?.tracks ?? []),
+                  ])
+                }
+              >
+                {t.mixtapePanel.playAllBtn}
+              </button>
+            ) : null}
+            <button type="button" className="chip-btn active" onClick={exportJCardPng}>
+              {t.mixtapePanel.exportJCard}
+            </button>
+          </div>
         )}
       </div>
 

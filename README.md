@@ -7,9 +7,10 @@ ALUN is a desktop music player built with React, Three.js, Web Audio DSP, and El
 ## Highlights
 
 - **Interactive 3D Walkman & 360° Cassette Inspector**: Clickable 3D transport keys (`PLAY`, `STOP`, `REW`, `FF`, and top-left `HOTLINE` eject) with studio lighting (`RoomEnvironment`), rotatable cassette inspection, and custom SVG/PNG shell skins.
+- **Separated Saved Rack & Offline PC Downloads**: Keeps saved online cassettes (`Saved Rack`) clearly separated from offline MP3/M4A files in `~/Music/ALUN` (`PC Downloads`) with zero duplicate entries.
+- **Dedicated Playlists Tab & Play All Queue**: One-click clipboard paste for Spotify and YouTube playlist URLs, saved playlist links with `Copy Link`, and `Play All` queue playback across full playlists and mixtapes.
 - **Official Catalog Search & Recommendations**: Prioritizes official studio tracks and surfaces curated picks by genre, mood, and favorite artists.
-- **YouTube & Spotify Playlist URL Import**: Paste public YouTube playlist links, Spotify playlist/album/track links, or plain CSV/text track lists directly inside **Find Music / Cari Lagu**.
-- **Offline PC Library & Backup Vault**: Saves tracks into `~/Music/ALUN` (with bundled `ffmpeg-static` audio conversion and embedded artwork), plus `.alun.json` and `.zip` backup/restore.
+- **Built-in GitHub Releases Update Checker**: Checks `senryudamn/alun-walkman` releases right inside Settings and links directly to the newest `.exe` installer.
 - **J-Card Synced Lyrics & Studio DSP**: Auto-fetches synced lyrics from LRCLIB, includes a 10-band EQ, tape warmth filter, room ambience mixer, sleep timer, and Side A / Side B Mixtape PNG J-Card export.
 - **Bilingual Interface (`ID` / `EN`) & Dual Themes**: Switch instantly between Indonesian and English, and between **Studio Slate (Dark)** and **Paper Press (Light)** finishes.
 - **December 26 Rewind**: Tracks actual listening minutes locally and unlocks a printable Rewind summary card.

@@ -77,9 +77,31 @@ export interface AudioEffects {
   normalize: boolean;
 }
 
-export type PanelTab = 'search' | 'rack' | 'mixtape' | 'lyrics' | 'dsp' | 'settings';
+export type PanelTab = 'search' | 'playlist' | 'rack' | 'mixtape' | 'lyrics' | 'dsp' | 'settings';
+export type RackFilterTab = 'saved' | 'downloaded';
 export type ThemeMode = 'dark' | 'light';
 export type RepeatMode = 'off' | 'all' | 'one';
+
+export interface ImportedPlaylist {
+  id: string;
+  title: string;
+  sourceKind: 'youtube-playlist' | 'spotify-playlist' | 'spotify-album' | 'spotify-track' | 'text-list';
+  sourceUrl?: string;
+  tracks: Track[];
+  createdAt: number;
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  installerUrl?: string;
+  portableUrl?: string;
+  releaseNotes?: string;
+  publishedAt?: string;
+  checkedAt: number;
+}
 
 export type MixtapeLength = 45 | 60 | 90;
 

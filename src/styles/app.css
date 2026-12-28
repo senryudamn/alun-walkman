@@ -480,13 +480,14 @@ textarea {
 
 .left-bottom-dock {
   display: grid;
-  grid-template-columns: 1.25fr 1fr 1fr 1fr;
-  gap: 6px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .left-bottom-dock .btn {
-  padding: 0 8px;
-  font-size: 0.8rem;
+  padding: 0 6px;
+  font-size: 0.76rem;
+  white-space: nowrap;
 }
 
 /* Walkman Cassette Door */
@@ -1782,6 +1783,76 @@ textarea {
 
 .boot-svg-opr.is-on {
   fill: #d86a3b;
+}
+
+.boot-key-hotline,
+.boot-key-play {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.boot-key-hotline.is-pressed {
+  transform: translateY(5px);
+}
+
+.boot-key-play.is-pressed {
+  transform: translateX(-6px);
+}
+
+.playlist-saved-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.playlist-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+}
+
+.playlist-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.playlist-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.playlist-card-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 600;
+}
+
+.playlist-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.offline-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--surface);
+  color: var(--ok);
+  border: 1px solid var(--ok);
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.62rem;
 }
 
 .boot-crest-frame {

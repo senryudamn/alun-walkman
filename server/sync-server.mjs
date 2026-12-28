@@ -81,6 +81,38 @@ const FFMPEG_BIN = FFMPEG_INFO.bin;
 const YTDLP_INFO = resolveYtDlpBinary();
 const YTDLP_BIN = YTDLP_INFO.bin;
 
+function readAppVersion() {
+  try {
+    const serverDir = path.dirname(fileURLToPath(import.meta.url));
+    const pkgPath = path.resolve(serverDir, '..', 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (parsed?.version) return String(parsed.version).trim();
+    }
+  } catch {
+    // Fallback
+  }
+  return '0.3.0';
+}
+
+const APP_VERSION = readAppVersion();
+
+function parseSemverTuple(raw) {
+  const clean = String(raw || '').replace(/^v/i, '').split('-')[0];
+  const parts = clean.split('.').map((p) => Number.parseInt(p, 10));
+  return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+}
+
+function isNewerSemver(candidate, current) {
+  const a = parseSemverTuple(candidate);
+  const b = parseSemverTuple(current);
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] > b[i]) return true;
+    if (a[i] < b[i]) return false;
+  }
+  return false;
+}
+
 async function probeBinary(binPath, args) {
   try {
     await execFileAsync(binPath, args, { timeout: 4000 });
@@ -790,7 +822,7 @@ function sendJson(res, status, data) {
   res.writeHead(status, {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
   });
   res.end(JSON.stringify(data));
@@ -898,12 +930,57 @@ const server = http.createServer(async (req, res) => {
       probeBinary(YTDLP_BIN, ['--version']),
     ]);
     sendJson(res, 200, {
+      version: APP_VERSION,
       ffmpegAvailable,
       ffmpegBundled: FFMPEG_INFO.bundled,
       ytdlpAvailable,
       ytdlpBundled: YTDLP_INFO.bundled,
       downloadDir: DOWNLOAD_DIR,
     });
+    return;
+  }
+
+  if (reqUrl.pathname === '/api/app/update-check') {
+    try {
+      const ghRes = await fetch('https://api.github.com/repos/senryudamn/alun-walkman/releases/latest', {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `ALUN-Walkman/${APP_VERSION}`,
+        },
+      });
+      if (!ghRes.ok) {
+        sendJson(res, 502, {
+          error: `GitHub Releases merespons HTTP ${ghRes.status}.`,
+        });
+        return;
+      }
+      const rel = await ghRes.json();
+      const latestVersion = String(rel.tag_name || rel.name || APP_VERSION).replace(/^v/i, '');
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      const installerAsset = assets.find((a) => /-win-x64\.exe$/i.test(String(a?.name || '')));
+      const portableAsset = assets.find((a) => /-portable-x64\.exe$/i.test(String(a?.name || '')));
+      sendJson(res, 200, {
+        currentVersion: APP_VERSION,
+        latestVersion,
+        hasUpdate: isNewerSemver(latestVersion, APP_VERSION),
+        releaseUrl: String(
+          rel.html_url || 'https://github.com/senryudamn/alun-walkman/releases/latest'
+        ),
+        installerUrl: installerAsset?.browser_download_url
+          ? String(installerAsset.browser_download_url)
+          : undefined,
+        portableUrl: portableAsset?.browser_download_url
+          ? String(portableAsset.browser_download_url)
+          : undefined,
+        releaseNotes: String(rel.body || '').slice(0, 600),
+        publishedAt: rel.published_at ? String(rel.published_at) : undefined,
+        checkedAt: Date.now(),
+      });
+    } catch (err) {
+      sendJson(res, 502, {
+        error: err instanceof Error ? err.message : 'Gagal memeriksa pembaruan dari GitHub.',
+      });
+    }
     return;
   }
 
@@ -1028,6 +1105,22 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     const targetPath = path.join(DOWNLOAD_DIR, fileName);
+    if (req.method === 'DELETE') {
+      try {
+        await fsp.rm(targetPath, { force: true });
+        const lrcSidecar = path.join(
+          DOWNLOAD_DIR,
+          `${path.basename(fileName, path.extname(fileName))}.lrc`
+        );
+        await fsp.rm(lrcSidecar, { force: true }).catch(() => {});
+        sendJson(res, 200, { ok: true, deleted: fileName });
+      } catch (err) {
+        sendJson(res, 500, {
+          error: err instanceof Error ? err.message : 'Gagal menghapus file offline.',
+        });
+      }
+      return;
+    }
     const ext = path.extname(fileName).toLowerCase();
     const mime = AUDIO_EXT_MIME[ext] || 'application/octet-stream';
     serveLocalFileWithRange(req, res, targetPath, mime);

@@ -37,6 +37,8 @@ import {
   serializeLrc,
 } from './services/lrc';
 import {
+  checkAppUpdates,
+  deletePcLocalFile,
   downloadTrackOffline,
   fetchPcLocalLibrary,
   fetchSyncedLyrics,
@@ -54,6 +56,7 @@ import {
   loadCustomSkins,
   loadEffects,
   loadFavoriteArtists,
+  loadImportedPlaylists,
   loadLocalTracksMeta,
   loadMixtapes,
   loadTheme,
@@ -66,6 +69,7 @@ import {
   saveCustomSkins,
   saveEffects,
   saveFavoriteArtists,
+  saveImportedPlaylists,
   saveLocalTracksMeta,
   saveMixtapes,
   saveTheme,
@@ -75,9 +79,11 @@ import {
 } from './services/storage';
 import type {
   AmbientMixState,
+  AppUpdateInfo,
   AudioEffects,
   CassetteSkinId,
   CustomCassetteSkin,
+  ImportedPlaylist,
   ListeningEvent,
   MixtapeCollection,
   PanelTab,
@@ -183,12 +189,36 @@ export function App() {
   const [youtubeRack, setYoutubeRack] = useState<Track[]>(() =>
     loadYoutubeRack().map(hydrateSavedLyrics)
   );
+  const [importedPlaylists, setImportedPlaylists] = useState<ImportedPlaylist[]>(() =>
+    loadImportedPlaylists()
+  );
+  const [activeQueue, setActiveQueue] = useState<{ title: string; tracks: Track[] } | null>(null);
   const [externalTrack, setExternalTrack] = useState<Track | null>(null);
 
-  const library = useMemo(
-    () => [...youtubeRack, ...pcFolderTracks, ...localTracks],
-    [youtubeRack, pcFolderTracks, localTracks]
+  const normalizeKey = (artist: string, title: string) =>
+    `${artist}::${title}`.toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+  const savedTracks = useMemo(
+    () => [...youtubeRack, ...localTracks],
+    [youtubeRack, localTracks]
   );
+
+  const downloadedKeys = useMemo(
+    () => new Set(pcFolderTracks.map((tr) => normalizeKey(tr.artist, tr.title))),
+    [pcFolderTracks]
+  );
+
+  const library = useMemo(() => {
+    const seen = new Set(savedTracks.map((tr) => normalizeKey(tr.artist, tr.title)));
+    const extraDownloads = pcFolderTracks.filter(
+      (tr) => !seen.has(normalizeKey(tr.artist, tr.title))
+    );
+    return [...savedTracks, ...extraDownloads];
+  }, [savedTracks, pcFolderTracks]);
+
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   const [currentTrackId, setCurrentTrackId] = useState<string | null>(
     () => youtubeRack[0]?.id ?? localTracks[0]?.id ?? null
@@ -266,7 +296,8 @@ export function App() {
   const triedFallbackIdsRef = useRef<Set<string>>(new Set());
   const fallbackQueueRef = useRef<Track[]>([]);
   const fallbackOriginRef = useRef<Track | null>(null);
-  const libraryRef = useRef(library);
+  const playbackList = activeQueue ? activeQueue.tracks : library;
+  const libraryRef = useRef(playbackList);
   const currentTrackRef = useRef(currentTrack);
   const shuffleRef = useRef(shuffle);
   const repeatRef = useRef(repeat);
@@ -276,7 +307,7 @@ export function App() {
   const lyricsAbortRef = useRef<AbortController | null>(null);
   const autoFetchedIdsRef = useRef<Set<string>>(new Set());
 
-  libraryRef.current = library;
+  libraryRef.current = playbackList;
   currentTrackRef.current = currentTrack;
   shuffleRef.current = shuffle;
   repeatRef.current = repeat;
@@ -302,6 +333,28 @@ export function App() {
   useEffect(() => {
     void syncPcLibrary();
   }, [syncPcLibrary]);
+
+  const handleCheckUpdates = useCallback(async () => {
+    setUpdateChecking(true);
+    setUpdateError(null);
+    try {
+      const info = await checkAppUpdates();
+      setUpdateInfo(info);
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : t.settingsPanel.updateCheckError);
+    } finally {
+      setUpdateChecking(false);
+    }
+  }, [t.settingsPanel.updateCheckError]);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      void checkAppUpdates()
+        .then((info) => setUpdateInfo(info))
+        .catch(() => {});
+    }, 2600);
+    return () => window.clearTimeout(id);
+  }, []);
 
   // Dec 26 automatic Rewind greeting (strictly only on Dec 26 when real listening data exists)
   useEffect(() => {
@@ -615,6 +668,10 @@ export function App() {
   }, [youtubeRack]);
 
   useEffect(() => {
+    saveImportedPlaylists(importedPlaylists);
+  }, [importedPlaylists]);
+
+  useEffect(() => {
     saveMixtapes(mixtapes);
   }, [mixtapes]);
 
@@ -649,6 +706,7 @@ export function App() {
       exportedAt: new Date().toISOString(),
       youtubeRack,
       localTracksMeta: localTracks,
+      importedPlaylists,
       mixtapes,
       customSkins,
       favoriteArtists,
@@ -668,6 +726,7 @@ export function App() {
     const text = await file.text();
     const parsed = JSON.parse(text) as {
       youtubeRack?: Track[];
+      importedPlaylists?: ImportedPlaylist[];
       mixtapes?: MixtapeCollection[];
       customSkins?: CustomCassetteSkin[];
       favoriteArtists?: string[];
@@ -678,6 +737,12 @@ export function App() {
       setYoutubeRack((prev) => {
         const seen = new Set(prev.map((t) => t.id));
         return [...parsed.youtubeRack!.filter((t) => !seen.has(t.id)), ...prev];
+      });
+    }
+    if (Array.isArray(parsed.importedPlaylists)) {
+      setImportedPlaylists((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        return [...parsed.importedPlaylists!.filter((p) => !seen.has(p.id)), ...prev];
       });
     }
     if (Array.isArray(parsed.mixtapes)) {
@@ -925,38 +990,93 @@ export function App() {
 
   const handleImportPlaylist = async (payload: { url?: string; text?: string }) => {
     setPlaylistImporting(true);
-    setPlaylistStatusMsg('Membaca dan mencocokkan lagu resmi ke rak...');
+    setPlaylistStatusMsg(t.common.loading);
     try {
       const res = await importPlaylistCatalog(payload);
       if (res.tracks.length === 0) {
-        setPlaylistStatusMsg('Tidak ada lagu yang berhasil dicocokkan dari tautan atau daftar tersebut.');
+        setPlaylistStatusMsg(t.searchPanel.emptyMsg);
         return;
       }
 
-      setYoutubeRack((prev) => {
-        const existingIds = new Set(prev.map((t) => t.id));
-        const additions = res.tracks.filter((t) => !existingIds.has(t.id));
-        return [...additions, ...prev];
-      });
+      const sourceKind: ImportedPlaylist['sourceKind'] =
+        res.sourceKind === 'spotify-playlist' ||
+        res.sourceKind === 'spotify-album' ||
+        res.sourceKind === 'spotify-track' ||
+        res.sourceKind === 'youtube-playlist'
+          ? res.sourceKind
+          : 'text-list';
 
-      const newMixtape: MixtapeCollection = {
-        id: `mix-${Date.now()}`,
+      const newPlaylist: ImportedPlaylist = {
+        id: `pl-${Date.now()}`,
         title: res.playlistTitle,
-        tapeLength: 60,
-        skinId: 'midnight-navy',
-        sideA: res.tracks.slice(0, Math.ceil(res.tracks.length / 2)).map((t) => t.id),
-        sideB: res.tracks.slice(Math.ceil(res.tracks.length / 2)).map((t) => t.id),
+        sourceKind,
+        sourceUrl: res.sourceUrl,
+        tracks: res.tracks,
         createdAt: Date.now(),
       };
-      setMixtapes((prev) => [newMixtape, ...prev]);
+
+      setImportedPlaylists((prev) => {
+        const filtered = newPlaylist.sourceUrl
+          ? prev.filter((p) => p.sourceUrl !== newPlaylist.sourceUrl)
+          : prev;
+        return [newPlaylist, ...filtered];
+      });
 
       setPlaylistStatusMsg(
-        `Berhasil mengimpor "${res.playlistTitle}": ${res.tracks.length} lagu ditambahkan ke Rak & Mixtape.`
+        locale === 'id'
+          ? `Berhasil mengimpor "${res.playlistTitle}" (${res.tracks.length} lagu). Tekan ▶ Putar Semua untuk memutarnya.`
+          : `Imported "${res.playlistTitle}" (${res.tracks.length} tracks). Press ▶ Play All to start listening.`
       );
     } catch (err) {
-      setPlaylistStatusMsg(err instanceof Error ? err.message : 'Gagal mengimpor playlist.');
+      setPlaylistStatusMsg(err instanceof Error ? err.message : 'Playlist import failed.');
     } finally {
       setPlaylistImporting(false);
+    }
+  };
+
+  const handlePlayQueueAll = (title: string, tracks: Track[], startIndex = 0) => {
+    if (tracks.length === 0) return;
+    setActiveQueue({ title, tracks });
+    const startTrack = tracks[Math.max(0, Math.min(startIndex, tracks.length - 1))];
+    fallbackOriginRef.current = null;
+    fallbackQueueRef.current = [];
+    void loadAndPlayTrack(startTrack, true);
+  };
+
+  const handleSavePlaylistAsMixtape = (playlist: ImportedPlaylist) => {
+    setYoutubeRack((prev) => {
+      const seen = new Set(prev.map((tr) => tr.id));
+      const adds = playlist.tracks.filter((tr) => !seen.has(tr.id));
+      return [...adds, ...prev];
+    });
+    const created: MixtapeCollection = {
+      id: `mix-${Date.now()}`,
+      title: playlist.title,
+      tapeLength: 60,
+      skinId: 'midnight-navy',
+      sideA: playlist.tracks.slice(0, Math.ceil(playlist.tracks.length / 2)).map((tr) => tr.id),
+      sideB: playlist.tracks.slice(Math.ceil(playlist.tracks.length / 2)).map((tr) => tr.id),
+      createdAt: Date.now(),
+    };
+    setMixtapes((prev) => [created, ...prev]);
+    openDrawerTab('mixtape');
+  };
+
+  const handleDeleteDownloadedTrack = async (track: Track) => {
+    if (!track.downloadedFileName) return;
+    try {
+      await deletePcLocalFile(track.downloadedFileName);
+      setDownloadStatusMsg(
+        locale === 'id'
+          ? `File "${track.downloadedFileName}" dihapus dari Music/ALUN.`
+          : `Deleted "${track.downloadedFileName}" from Music/ALUN.`
+      );
+      await syncPcLibrary();
+      if (currentTrackId === track.id) {
+        await loadAndPlayTrack(savedTracks[0] ?? null, false);
+      }
+    } catch (err) {
+      setDownloadStatusMsg(err instanceof Error ? err.message : 'Delete failed.');
     }
   };
 
@@ -1179,6 +1299,19 @@ export function App() {
         </div>
 
         <div className="topbar-actions">
+          {updateInfo?.hasUpdate && (
+            <button
+              type="button"
+              className="btn btn-accent"
+              onClick={() => openDrawerTab('settings')}
+              title={`v${updateInfo.latestVersion}`}
+            >
+              <span>
+                {t.topbar.updateAvailableChip} v{updateInfo.latestVersion}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             className={`btn ${wrappedSummary.isDecember26 ? 'btn-accent' : ''}`}
@@ -1426,13 +1559,44 @@ export function App() {
 
             <VisualizerDeck engineRef={engineRef} isPlaying={isPlaying} track={currentTrack} />
 
+            {activeQueue && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '6px 10px',
+                  borderRadius: 6,
+                  border: '1px solid var(--accent)',
+                  background: 'var(--accent-soft)',
+                  fontSize: '0.76rem',
+                }}
+              >
+                <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {t.stage.activePlaylistPrefix} <strong>{activeQueue.title}</strong> ({activeQueue.tracks.length})
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ minHeight: 24, padding: '0 6px', fontSize: '0.72rem' }}
+                  onClick={() => setActiveQueue(null)}
+                >
+                  {t.stage.clearQueueBtn}
+                </button>
+              </div>
+            )}
+
             <div className="left-bottom-dock">
               <button
                 type="button"
                 className="btn btn-accent"
                 onClick={() => openDrawerTab('rack')}
               >
-                {t.stage.rackBtn} ({library.length})
+                {t.stage.rackBtn} ({savedTracks.length})
+              </button>
+              <button type="button" className="btn" onClick={() => openDrawerTab('playlist')}>
+                {t.stage.playlistBtn} ({importedPlaylists.length})
               </button>
               <button type="button" className="btn" onClick={() => openDrawerTab('mixtape')}>
                 {t.stage.mixtapeBtn}
@@ -1587,11 +1751,16 @@ export function App() {
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         activeTab={activeTab}
+        onSwitchTab={(nextTab) => setActiveTab(nextTab)}
         rackView={rackView}
         onRackViewChange={setRackView}
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         library={library}
+        savedTracks={savedTracks}
+        pcFolderTracks={pcFolderTracks}
+        downloadedKeys={downloadedKeys}
+        importedPlaylists={importedPlaylists}
         currentTrack={currentTrack}
         isPlaying={isPlaying}
         currentTimeSec={currentTimeSec}
@@ -1614,16 +1783,26 @@ export function App() {
         lyricsLoading={lyricsLoading}
         lyricsStatusMessage={lyricsStatusMessage}
         isDesktopApp={isDesktopApp}
+        updateInfo={updateInfo}
+        updateChecking={updateChecking}
+        updateError={updateError}
+        onCheckUpdates={() => void handleCheckUpdates()}
         onSelectTrack={(track) => {
+          setActiveQueue(null);
           fallbackOriginRef.current = null;
           fallbackQueueRef.current = [];
           void loadAndPlayTrack(track, true);
         }}
+        onPlayQueueAll={handlePlayQueueAll}
         onSaveYoutubeToRack={handleSaveYoutubeToRack}
         onDownloadTrack={(track, fmt) => void handleDownloadTrack(track, fmt)}
         onSyncPcLibrary={() => void syncPcLibrary()}
         onOpenPcFolder={() => void openPcDownloadFolder()}
         onImportPlaylist={(p) => void handleImportPlaylist(p)}
+        onDeletePlaylist={(id) =>
+          setImportedPlaylists((prev) => prev.filter((pl) => pl.id !== id))
+        }
+        onSavePlaylistAsMixtape={handleSavePlaylistAsMixtape}
         onChangeTrackSkin={handleChangeTrackSkin}
         onApplyCustomSkinToTrack={handleApplyCustomSkinToTrack}
         onUploadCustomSkinFile={handleUploadCustomSkinFile}
@@ -1632,6 +1811,7 @@ export function App() {
           setInspectorOpen(true);
         }}
         onDeleteTrack={(id) => void handleDeleteTrack(id)}
+        onDeleteDownloadedTrack={(tr) => void handleDeleteDownloadedTrack(tr)}
         onImportFiles={(files) => void handleImportFiles(files)}
         onSearchYoutube={(q) => void handleSearchYoutube(q)}
         onClearSearch={() => setSearchState({ status: 'idle', query: '', items: [] })}

@@ -2,6 +2,7 @@ import type {
   AmbientMixState,
   AudioEffects,
   CustomCassetteSkin,
+  ImportedPlaylist,
   MixtapeCollection,
   ThemeMode,
   Track,
@@ -13,6 +14,7 @@ const STORE_FILES = 'files';
 
 const KEY_LOCAL_TRACKS = 'alun.localTracks.v1';
 const KEY_YT_RACK = 'alun.ytRack.v1';
+const KEY_PLAYLISTS = 'alun.playlists.v1';
 const KEY_EFFECTS = 'alun.effects.v1';
 const KEY_THEME = 'alun.theme.v1';
 const KEY_VOLUME = 'alun.volume.v1';
@@ -260,6 +262,25 @@ export function saveFavoriteArtists(artists: string[]) {
     localStorage.setItem(KEY_FAV_ARTISTS, JSON.stringify(artists));
   } catch {
     // Ignore
+  }
+}
+
+export function saveImportedPlaylists(playlists: ImportedPlaylist[]) {
+  try {
+    localStorage.setItem(KEY_PLAYLISTS, JSON.stringify(playlists));
+  } catch {
+    // Ignore quota
+  }
+}
+
+export function loadImportedPlaylists(): ImportedPlaylist[] {
+  try {
+    const raw = localStorage.getItem(KEY_PLAYLISTS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
 }
 

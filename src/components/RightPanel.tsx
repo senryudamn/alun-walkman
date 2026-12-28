@@ -7,11 +7,14 @@ import { fetchSystemCapabilities, type SystemCapabilities } from '../services/on
 import type { SyncTransportMode } from '../services/roomSync';
 import type {
   AmbientMixState,
+  AppUpdateInfo,
   AudioEffects,
   CassetteSkinId,
   CustomCassetteSkin,
+  ImportedPlaylist,
   MixtapeCollection,
   PanelTab,
+  RackFilterTab,
   RackViewMode,
   SearchResultState,
   SyncRoomState,
@@ -30,11 +33,16 @@ interface RightPanelProps {
   open: boolean;
   onClose: () => void;
   activeTab: PanelTab;
+  onSwitchTab: (tab: PanelTab) => void;
   rackView: RackViewMode;
   onRackViewChange: (mode: RackViewMode) => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
   library: Track[];
+  savedTracks: Track[];
+  pcFolderTracks: Track[];
+  downloadedKeys: Set<string>;
+  importedPlaylists: ImportedPlaylist[];
   currentTrack: Track | null;
   isPlaying: boolean;
   currentTimeSec: number;
@@ -57,17 +65,25 @@ interface RightPanelProps {
   lyricsLoading: boolean;
   lyricsStatusMessage: string | null;
   isDesktopApp: boolean;
+  updateInfo: AppUpdateInfo | null;
+  updateChecking: boolean;
+  updateError: string | null;
+  onCheckUpdates: () => void;
   onSelectTrack: (track: Track) => void;
+  onPlayQueueAll: (title: string, tracks: Track[], startIndex?: number) => void;
   onSaveYoutubeToRack: (track: Track) => void;
   onDownloadTrack: (track: Track, format: 'mp3' | 'm4a') => void;
   onSyncPcLibrary: () => void;
   onOpenPcFolder: () => void;
   onImportPlaylist: (payload: { url?: string; text?: string }) => void;
+  onDeletePlaylist: (id: string) => void;
+  onSavePlaylistAsMixtape: (playlist: ImportedPlaylist) => void;
   onChangeTrackSkin: (trackId: string, skin: CassetteSkinId) => void;
   onApplyCustomSkinToTrack: (trackId: string, skin: CustomCassetteSkin) => void;
   onUploadCustomSkinFile: (file: File) => Promise<void>;
   onInspectTrack3D: (track: Track) => void;
   onDeleteTrack: (trackId: string) => void;
+  onDeleteDownloadedTrack: (track: Track) => void;
   onImportFiles: (files: FileList) => void;
   onSearchYoutube: (query: string) => void;
   onClearSearch: () => void;
@@ -96,15 +112,24 @@ interface RightPanelProps {
 
 const QUICK_MOODS = ['Payung Teduh', 'Khruangbin', 'City Pop', 'Hindia', 'NIKI'];
 
+function normalizeSongKey(artist: string, title: string): string {
+  return `${artist}::${title}`.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
 export const RightPanel: React.FC<RightPanelProps> = ({
   open,
   onClose,
   activeTab,
+  onSwitchTab,
   rackView,
   onRackViewChange,
   theme,
   onToggleTheme,
   library,
+  savedTracks,
+  pcFolderTracks,
+  downloadedKeys,
+  importedPlaylists,
   currentTrack,
   isPlaying,
   currentTimeSec,
@@ -127,17 +152,25 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   lyricsLoading,
   lyricsStatusMessage,
   isDesktopApp,
+  updateInfo,
+  updateChecking,
+  updateError,
+  onCheckUpdates,
   onSelectTrack,
+  onPlayQueueAll,
   onSaveYoutubeToRack,
   onDownloadTrack,
   onSyncPcLibrary,
   onOpenPcFolder,
   onImportPlaylist,
+  onDeletePlaylist,
+  onSavePlaylistAsMixtape,
   onChangeTrackSkin,
   onApplyCustomSkinToTrack,
   onUploadCustomSkinFile,
   onInspectTrack3D,
   onDeleteTrack,
+  onDeleteDownloadedTrack,
   onImportFiles,
   onSearchYoutube,
   onClearSearch,
@@ -173,6 +206,36 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const [downloadFormat, setDownloadFormat] = useState<'mp3' | 'm4a'>('mp3');
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [capabilities, setCapabilities] = useState<SystemCapabilities | null>(null);
+  const [rackSection, setRackSection] = useState<RackFilterTab>('saved');
+  const [copiedPlaylistId, setCopiedPlaylistId] = useState<string | null>(null);
+  const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
+
+  const visibleRackTracks = rackSection === 'saved' ? savedTracks : pcFolderTracks;
+
+  const handlePasteClipboardUrl = async () => {
+    setClipboardNotice(null);
+    try {
+      const clip = (await navigator.clipboard.readText()).trim();
+      if (!clip) {
+        setClipboardNotice(t.playlistPanel.clipboardError);
+        return;
+      }
+      setPlaylistUrlInput(clip);
+    } catch {
+      setClipboardNotice(t.playlistPanel.clipboardError);
+    }
+  };
+
+  const handleCopyPlaylistUrl = async (pl: ImportedPlaylist) => {
+    if (!pl.sourceUrl) return;
+    try {
+      await navigator.clipboard.writeText(pl.sourceUrl);
+      setCopiedPlaylistId(pl.id);
+      window.setTimeout(() => setCopiedPlaylistId((cur) => (cur === pl.id ? null : cur)), 2000);
+    } catch {
+      // Clipboard blocked
+    }
+  };
 
   useEffect(() => {
     if (!open || activeTab !== 'settings') return;
@@ -406,6 +469,36 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   <h2>{t.searchPanel.playlistHeading}</h2>
                   <button
                     type="button"
+                    className="btn btn-accent"
+                    style={{ minHeight: 30, padding: '0 10px', fontSize: '0.76rem' }}
+                    onClick={() => onSwitchTab('playlist')}
+                  >
+                    {t.playlistPanel.openShortcut}
+                  </button>
+                </div>
+              </div>
+          </div>
+        )}
+
+        {/* PANEL 1B: DEDICATED SPOTIFY & YOUTUBE PLAYLIST LINK STUDIO + PLAY ALL */}
+        {activeTab === 'playlist' && (
+          <div className="panel-body">
+            <div className="playlist-import-box">
+              <div className="section-heading">
+                <h2>{t.playlistPanel.pasteSectionTitle}</h2>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {!showBulkText && (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ minHeight: 28, padding: '0 9px', fontSize: '0.74rem' }}
+                      onClick={() => void handlePasteClipboardUrl()}
+                    >
+                      {t.playlistPanel.pasteFromClipboard}
+                    </button>
+                  )}
+                  <button
+                    type="button"
                     className="btn btn-ghost"
                     style={{ minHeight: 28, padding: '0 8px', fontSize: '0.74rem' }}
                     onClick={() => setShowBulkText((v) => !v)}
@@ -413,64 +506,232 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                     {showBulkText ? t.searchPanel.modeLink : t.searchPanel.modeBulk}
                   </button>
                 </div>
-                {!showBulkText ? (
-                  <form
-                    className="search-form"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (playlistUrlInput.trim()) {
-                        onImportPlaylist({ url: playlistUrlInput.trim() });
-                      }
-                    }}
-                  >
-                    <input
-                      type="url"
-                      className="text-input"
-                      placeholder={t.searchPanel.playlistPlaceholder}
-                      value={playlistUrlInput}
-                      onChange={(e) => setPlaylistUrlInput(e.target.value)}
-                      aria-label={t.searchPanel.playlistAria}
-                    />
-                    <button
-                      type="submit"
-                      className="btn btn-accent"
-                      disabled={playlistImporting || !playlistUrlInput.trim()}
-                    >
-                      {playlistImporting ? t.searchPanel.importingBtn : t.searchPanel.importBtn}
-                    </button>
-                  </form>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <textarea
-                      className="text-area"
-                      rows={4}
-                      value={bulkTextInput}
-                      onChange={(e) => setBulkTextInput(e.target.value)}
-                      placeholder={t.searchPanel.bulkPlaceholder}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-accent"
-                      disabled={playlistImporting || !bulkTextInput.trim()}
-                      onClick={() => onImportPlaylist({ text: bulkTextInput })}
-                    >
-                      {playlistImporting ? t.searchPanel.bulkMatchingBtn : t.searchPanel.bulkBtn}
-                    </button>
-                  </div>
-                )}
-                {playlistStatusMsg && <p className="panel-muted">{playlistStatusMsg}</p>}
               </div>
+
+              {!showBulkText ? (
+                <form
+                  className="search-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (playlistUrlInput.trim()) {
+                      onImportPlaylist({ url: playlistUrlInput.trim() });
+                    }
+                  }}
+                >
+                  <input
+                    id="playlist-url-input"
+                    type="url"
+                    className="text-input"
+                    placeholder={t.searchPanel.playlistPlaceholder}
+                    value={playlistUrlInput}
+                    onChange={(e) => setPlaylistUrlInput(e.target.value)}
+                    aria-label={t.searchPanel.playlistAria}
+                  />
+                  <button
+                    type="submit"
+                    className="btn btn-accent"
+                    disabled={playlistImporting || !playlistUrlInput.trim()}
+                  >
+                    {playlistImporting ? t.searchPanel.importingBtn : t.searchPanel.importBtn}
+                  </button>
+                </form>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <textarea
+                    className="text-area"
+                    rows={4}
+                    value={bulkTextInput}
+                    onChange={(e) => setBulkTextInput(e.target.value)}
+                    placeholder={t.searchPanel.bulkPlaceholder}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-accent"
+                    disabled={playlistImporting || !bulkTextInput.trim()}
+                    onClick={() => onImportPlaylist({ text: bulkTextInput })}
+                  >
+                    {playlistImporting ? t.searchPanel.bulkMatchingBtn : t.searchPanel.bulkBtn}
+                  </button>
+                </div>
+              )}
+
+              {clipboardNotice && <p className="panel-muted">{clipboardNotice}</p>}
+              {playlistStatusMsg && (
+                <div className="empty-box" role="status" style={{ padding: '9px 12px', marginTop: 4 }}>
+                  {playlistStatusMsg}
+                </div>
+              )}
+            </div>
+
+            <div className="section-heading">
+              <h2>
+                {t.playlistPanel.savedListHeading} ({importedPlaylists.length})
+              </h2>
+            </div>
+
+            {importedPlaylists.length === 0 ? (
+              <div className="empty-box">{t.playlistPanel.emptyPlaylists}</div>
+            ) : (
+              <div className="playlist-saved-list">
+                {importedPlaylists.map((pl) => {
+                  const sourceBadge = pl.sourceKind.startsWith('spotify')
+                    ? 'SPOTIFY'
+                    : pl.sourceKind === 'youtube-playlist'
+                      ? 'YOUTUBE'
+                      : 'LIST';
+                  const isCopied = copiedPlaylistId === pl.id;
+                  return (
+                    <article key={pl.id} className="playlist-card">
+                      <div className="playlist-card-head">
+                        <div className="playlist-card-meta">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span className="official-badge" style={{ marginLeft: 0 }}>
+                              {sourceBadge}
+                            </span>
+                            <span className="mono" style={{ fontSize: '0.74rem', color: 'var(--ink-muted)' }}>
+                              {pl.tracks.length} {t.playlistPanel.tracksCountLabel}
+                            </span>
+                          </div>
+                          <h3 className="playlist-card-title">{pl.title}</h3>
+                          {pl.sourceUrl && (
+                            <span
+                              className="mono"
+                              style={{
+                                fontSize: '0.7rem',
+                                color: 'var(--ink-muted)',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                              title={pl.sourceUrl}
+                            >
+                              {pl.sourceUrl}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="playlist-card-actions">
+                          <button
+                            type="button"
+                            className="btn btn-accent"
+                            style={{ minHeight: 34, padding: '0 12px', fontSize: '0.78rem' }}
+                            disabled={pl.tracks.length === 0}
+                            onClick={() => onPlayQueueAll(pl.title, pl.tracks, 0)}
+                          >
+                            {t.playlistPanel.playAllBtn}
+                          </button>
+                          {pl.sourceUrl && (
+                            <button
+                              type="button"
+                              className={`btn ${isCopied ? 'btn-active' : ''}`}
+                              style={{ minHeight: 34, padding: '0 10px', fontSize: '0.75rem' }}
+                              onClick={() => void handleCopyPlaylistUrl(pl)}
+                            >
+                              {isCopied ? t.playlistPanel.copiedBadge : t.playlistPanel.copyLinkBtn}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ minHeight: 34, padding: '0 10px', fontSize: '0.75rem' }}
+                            onClick={() => onSavePlaylistAsMixtape(pl)}
+                          >
+                            {t.playlistPanel.saveToMixtapeBtn}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon"
+                            aria-label={`${t.common.delete} ${pl.title}`}
+                            onClick={() => onDeletePlaylist(pl.id)}
+                          >
+                            <TrashIcon size={15} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {pl.tracks.length > 0 && (
+                        <ul className="track-list" aria-label={pl.title}>
+                          {pl.tracks.slice(0, 12).map((item, idx) => (
+                            <li
+                              key={`${pl.id}-${item.id}`}
+                              className={`track-row ${currentTrack?.id === item.id ? 'active' : ''}`}
+                            >
+                              <button
+                                type="button"
+                                className="track-row-select"
+                                onClick={() => onPlayQueueAll(pl.title, pl.tracks, idx)}
+                              >
+                                <span className="swatch" style={{ background: item.palette.mid }}>
+                                  {item.coverUrl ? (
+                                    <img src={item.coverUrl} alt="" width={36} height={36} />
+                                  ) : (
+                                    String(idx + 1)
+                                  )}
+                                </span>
+                                <span style={{ minWidth: 0 }}>
+                                  <div className="track-row-title">{item.title}</div>
+                                  <div className="track-row-sub">
+                                    {item.artist} · {item.album}
+                                  </div>
+                                </span>
+                              </button>
+                              <span className="track-row-meta mono">{formatTime(item.durationSec)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
-        {/* PANEL 2: DEDICATED CASSETTE RACK */}
+        {/* PANEL 2: SEPARATED SAVED RACK VS PC DOWNLOADS (NO DUPLICATES) */}
         {activeTab === 'rack' && (
           <div className="panel-body">
             <div className="section-heading">
-              <h2>
-                {t.rackPanel.heading} ({library.length})
-              </h2>
+              <div className="segmented-toggle" role="tablist" aria-label={t.rackPanel.heading}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rackSection === 'saved'}
+                  className={`btn ${rackSection === 'saved' ? 'btn-active' : ''}`}
+                  style={{ minHeight: 36, padding: '0 12px', fontSize: '0.8rem' }}
+                  onClick={() => setRackSection('saved')}
+                >
+                  {t.rackPanel.savedTab} ({savedTracks.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rackSection === 'downloaded'}
+                  className={`btn ${rackSection === 'downloaded' ? 'btn-active' : ''}`}
+                  style={{ minHeight: 36, padding: '0 12px', fontSize: '0.8rem' }}
+                  onClick={() => setRackSection('downloaded')}
+                >
+                  {t.rackPanel.downloadedTab} ({pcFolderTracks.length})
+                </button>
+              </div>
+
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {visibleRackTracks.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-accent"
+                    style={{ minHeight: 34, padding: '0 10px', fontSize: '0.76rem' }}
+                    onClick={() =>
+                      onPlayQueueAll(
+                        rackSection === 'saved' ? t.rackPanel.savedTab : t.rackPanel.downloadedTab,
+                        visibleRackTracks,
+                        0
+                      )
+                    }
+                  >
+                    {t.rackPanel.playAllBtn}
+                  </button>
+                )}
                 <div className="segmented-toggle" role="group" aria-label={t.rackPanel.heading}>
                   {(
                     [
@@ -490,23 +751,36 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                     </button>
                   ))}
                 </div>
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ minHeight: 34, padding: '0 10px', fontSize: '0.76rem' }}
-                  onClick={onSyncPcLibrary}
-                >
-                  {t.rackPanel.scanFolder}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-accent"
-                  style={{ minHeight: 34, padding: '0 10px', fontSize: '0.76rem' }}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <UploadIcon size={14} />
-                  <span>{t.rackPanel.importFile}</span>
-                </button>
+                {rackSection === 'downloaded' ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ minHeight: 34, padding: '0 10px', fontSize: '0.76rem' }}
+                      onClick={onSyncPcLibrary}
+                    >
+                      {t.rackPanel.scanFolder}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ minHeight: 34, padding: '0 10px', fontSize: '0.76rem' }}
+                      onClick={onOpenPcFolder}
+                    >
+                      {t.rackPanel.openFolder}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ minHeight: 34, padding: '0 10px', fontSize: '0.76rem' }}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <UploadIcon size={14} />
+                    <span>{t.rackPanel.importFile}</span>
+                  </button>
+                )}
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -522,6 +796,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 />
               </div>
             </div>
+
+            <p className="panel-muted" style={{ marginTop: -2 }}>
+              {rackSection === 'saved' ? t.rackPanel.savedNote : t.rackPanel.downloadedNote}
+            </p>
 
             {downloadStatusMsg && (
               <div className="empty-box" role="status" style={{ padding: '9px 12px' }}>
@@ -592,11 +870,15 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               </div>
             )}
 
-            {library.length === 0 ? (
-              <div className="empty-box">{t.rackPanel.emptyHtmlPrefix}</div>
+            {visibleRackTracks.length === 0 ? (
+              <div className="empty-box">
+                {rackSection === 'saved'
+                  ? t.rackPanel.emptyHtmlPrefix
+                  : t.rackPanel.emptyDownloadedHint}
+              </div>
             ) : rackView === '3d' ? (
               <ThreeCassetteRack
-                tracks={library}
+                tracks={visibleRackTracks}
                 currentTrackId={currentTrack?.id ?? null}
                 isPlaying={isPlaying}
                 onSelectTrack={onSelectTrack}
@@ -604,8 +886,11 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               />
             ) : rackView === 'spine' ? (
               <ul className="cassette-rack-list" aria-label={t.rackPanel.heading}>
-                {library.map((track, idx) => {
+                {visibleRackTracks.map((track, idx) => {
                   const isActive = currentTrack?.id === track.id;
+                  const isDownloadedAlso =
+                    rackSection === 'saved' &&
+                    downloadedKeys.has(normalizeSongKey(track.artist, track.title));
                   return (
                     <li key={track.id} className="cassette-rack-item">
                       <button
@@ -620,7 +905,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                           durationLabel={formatTime(track.durationSec)}
                         />
                       </button>
-                      {track.source === 'youtube' && (
+                      {isDownloadedAlso && (
+                        <span className="offline-tag">{t.rackPanel.offlineBadge}</span>
+                      )}
+                      {rackSection === 'saved' && track.source === 'youtube' && !isDownloadedAlso && (
                         <button
                           type="button"
                           className="btn btn-ghost"
@@ -635,8 +923,17 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                       <button
                         type="button"
                         className="btn btn-ghost btn-icon"
-                        aria-label={`${t.common.delete} ${track.title}`}
-                        onClick={() => onDeleteTrack(track.id)}
+                        aria-label={
+                          rackSection === 'downloaded'
+                            ? `${t.rackPanel.deletePcTitle}: ${track.title}`
+                            : `${t.common.delete} ${track.title}`
+                        }
+                        title={rackSection === 'downloaded' ? t.rackPanel.deletePcTitle : t.common.delete}
+                        onClick={() =>
+                          rackSection === 'downloaded'
+                            ? onDeleteDownloadedTrack(track)
+                            : onDeleteTrack(track.id)
+                        }
                       >
                         <TrashIcon />
                       </button>
@@ -646,7 +943,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               </ul>
             ) : (
               <div className="cassette-grid" role="list" aria-label={t.rackPanel.heading}>
-                {library.map((track, idx) => {
+                {visibleRackTracks.map((track, idx) => {
                   const isActive = currentTrack?.id === track.id;
                   return (
                     <div
@@ -675,7 +972,11 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                         type="button"
                         className="tile-delete-btn"
                         aria-label={`${t.common.delete} ${track.title}`}
-                        onClick={() => onDeleteTrack(track.id)}
+                        onClick={() =>
+                          rackSection === 'downloaded'
+                            ? onDeleteDownloadedTrack(track)
+                            : onDeleteTrack(track.id)
+                        }
                       >
                         <TrashIcon size={13} />
                       </button>
@@ -697,6 +998,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               onUpdateMixtape={onUpdateMixtape}
               onDeleteMixtape={onDeleteMixtape}
               onPlayTrack={onSelectTrack}
+              onPlayAllTracks={(title, list) => onPlayQueueAll(title, list, 0)}
             />
           </div>
         )}
@@ -1014,6 +1316,85 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                     {t.settingsPanel.miniDeskletBtn}
                   </button>
                 )}
+              </div>
+            </div>
+
+            <div className="account-backup-stack">
+              <div className="section-heading" style={{ marginTop: 4 }}>
+                <h2>{t.settingsPanel.updatesHeading}</h2>
+                {updateInfo && (
+                  <span
+                    className={`capability-badge ${updateInfo.hasUpdate ? 'is-warn' : 'is-ok'}`}
+                  >
+                    {updateInfo.hasUpdate
+                      ? `${t.settingsPanel.updateReadyBadge}: v${updateInfo.latestVersion}`
+                      : t.settingsPanel.upToDateBadge}
+                  </span>
+                )}
+              </div>
+              <div className="room-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', fontSize: '0.86rem' }}>
+                  <span>
+                    {t.settingsPanel.currentVersionLabel}{' '}
+                    <strong className="mono">
+                      v{updateInfo?.currentVersion || capabilities?.version || '0.3.0'}
+                    </strong>
+                  </span>
+                  {updateInfo && (
+                    <span>
+                      {t.settingsPanel.latestVersionLabel}{' '}
+                      <strong className="mono">v{updateInfo.latestVersion}</strong>
+                    </span>
+                  )}
+                </div>
+                {updateError && (
+                  <p className="panel-muted" style={{ color: 'var(--danger)' }}>
+                    {updateError}
+                  </p>
+                )}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-accent"
+                    disabled={updateChecking}
+                    onClick={onCheckUpdates}
+                  >
+                    {updateChecking
+                      ? t.settingsPanel.checkingUpdateBtn
+                      : t.settingsPanel.checkUpdateBtn}
+                  </button>
+                  {updateInfo?.installerUrl && updateInfo.hasUpdate && (
+                    <a
+                      href={updateInfo.installerUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-accent"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      {t.settingsPanel.downloadInstallerBtn}
+                    </a>
+                  )}
+                  {updateInfo?.portableUrl && updateInfo.hasUpdate && (
+                    <a
+                      href={updateInfo.portableUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      {t.settingsPanel.downloadPortableBtn}
+                    </a>
+                  )}
+                  <a
+                    href={updateInfo?.releaseUrl || 'https://github.com/senryudamn/alun-walkman/releases'}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    {t.settingsPanel.openReleasePageBtn}
+                  </a>
+                </div>
               </div>
             </div>
 

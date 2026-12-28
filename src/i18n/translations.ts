@@ -36,6 +36,8 @@ export interface Translations {
     switchToDark: string;
     languageLabel: string;
     languageToggleAria: string;
+    playlistBtn: string;
+    updateAvailableChip: string;
   };
   boot: {
     ariaLabel: string;
@@ -64,9 +66,12 @@ export interface Translations {
     seekAria: string;
     volumeAria: string;
     rackBtn: string;
+    playlistBtn: string;
     mixtapeBtn: string;
     lyricsBtn: string;
     dspBtn: string;
+    activePlaylistPrefix: string;
+    clearQueueBtn: string;
     stageLyricsShow: string;
     stageLyricsHide: string;
     deck3d: string;
@@ -101,11 +106,25 @@ export interface Translations {
   };
   panels: {
     search: { eyebrow: string; title: string };
+    playlist: { eyebrow: string; title: string };
     rack: { eyebrow: string; title: string };
     mixtape: { eyebrow: string; title: string };
     lyrics: { eyebrow: string; title: string };
     dsp: { eyebrow: string; title: string };
     settings: { eyebrow: string; title: string };
+  };
+  playlistPanel: {
+    pasteSectionTitle: string;
+    pasteFromClipboard: string;
+    clipboardError: string;
+    savedListHeading: string;
+    emptyPlaylists: string;
+    playAllBtn: string;
+    copyLinkBtn: string;
+    copiedBadge: string;
+    saveToMixtapeBtn: string;
+    tracksCountLabel: string;
+    openShortcut: string;
   };
   searchPanel: {
     heading: string;
@@ -141,22 +160,32 @@ export interface Translations {
   };
   rackPanel: {
     heading: string;
+    savedTab: string;
+    downloadedTab: string;
+    savedNote: string;
+    downloadedNote: string;
+    playAllBtn: string;
+    offlineBadge: string;
     viewSpine: string;
     viewGrid: string;
     view3d: string;
     scanFolder: string;
+    openFolder: string;
     importFile: string;
     activeShellLabel: string;
     customSkinBtn: string;
     emptyHtmlPrefix: string;
+    emptyDownloadedHint: string;
     empty3dTitle: string;
     empty3dSub: string;
     rack3dCaption: string;
     inspect360: string;
     downloadTitle: string;
+    deletePcTitle: string;
   };
   mixtapePanel: {
     heading: string;
+    playAllBtn: string;
     exportJCard: string;
     titlePlaceholder: string;
     createBtn: string;
@@ -223,6 +252,17 @@ export interface Translations {
     ytdlpReady: string;
     ytdlpMissing: string;
     ytdlpHint: string;
+    updatesHeading: string;
+    currentVersionLabel: string;
+    latestVersionLabel: string;
+    checkUpdateBtn: string;
+    checkingUpdateBtn: string;
+    upToDateBadge: string;
+    updateReadyBadge: string;
+    downloadInstallerBtn: string;
+    downloadPortableBtn: string;
+    openReleasePageBtn: string;
+    updateCheckError: string;
     backupTitle: string;
     backupDesc: string;
     exportJsonBtn: string;
@@ -317,6 +357,8 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       switchToDark: 'Beralih ke bodi Type-II Chrome gelap',
       languageLabel: 'Bahasa antarmuka',
       languageToggleAria: 'Ganti bahasa Indonesia / English',
+      playlistBtn: 'Playlist',
+      updateAvailableChip: 'Update',
     },
     boot: {
       ariaLabel: 'Inisialisasi Walkman ALUN TPS-L2',
@@ -345,9 +387,12 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       seekAria: 'Posisi waktu lagu',
       volumeAria: 'Volume suara',
       rackBtn: 'Rak',
+      playlistBtn: 'Playlist',
       mixtapeBtn: 'Mixtape',
       lyricsBtn: 'Lirik',
       dspBtn: 'DSP',
+      activePlaylistPrefix: 'ANTREAN PLAYLIST:',
+      clearQueueBtn: 'Kembali ke Rak',
       stageLyricsShow: 'Lirik Panggung',
       stageLyricsHide: 'Tutup Lirik Panggung',
       deck3d: 'Dek 3D',
@@ -382,12 +427,27 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       inspectBtn: 'Inspeksi Kaset 3D',
     },
     panels: {
-      search: { eyebrow: 'PENCARIAN & PLAYLIST', title: 'Cari Lagu & Impor Playlist' },
-      rack: { eyebrow: 'KOLEKSI PRIBADI', title: 'Rak Kaset Anda' },
+      search: { eyebrow: 'PENCARIAN & KATALOG', title: 'Cari Lagu & Saran Kaset' },
+      playlist: { eyebrow: 'LINK SPOTIFY & YOUTUBE', title: 'Impor & Putar Playlist' },
+      rack: { eyebrow: 'KOLEKSI TERPISAH', title: 'Rak Tersimpan & Unduhan PC' },
       mixtape: { eyebrow: 'STUDIO MIXTAPE', title: 'Rakit Mixtape Side A / Side B' },
       lyrics: { eyebrow: 'J-CARD LINER NOTES', title: 'Lirik Sinkron Lagu' },
       dsp: { eyebrow: 'MESIN AUDIO', title: 'Equalizer DSP & Ambient Mixer' },
-      settings: { eyebrow: 'SISTEM & CADANGAN', title: 'Pengaturan & Cadangan Koleksi' },
+      settings: { eyebrow: 'SISTEM & UPDATE', title: 'Pengaturan, Update GitHub & Cadangan' },
+    },
+    playlistPanel: {
+      pasteSectionTitle: 'Tempel Link Playlist Spotify atau YouTube',
+      pasteFromClipboard: 'Tempel Clipboard',
+      clipboardError: 'Clipboard kosong atau akses clipboard ditolak.',
+      savedListHeading: 'Daftar Playlist Tersimpan',
+      emptyPlaylists:
+        'Belum ada playlist diimpor. Tempel link Spotify atau YouTube di atas lalu tekan Impor Playlist.',
+      playAllBtn: '▶ Putar Semua',
+      copyLinkBtn: 'Salin Link',
+      copiedBadge: 'Link Tersalin!',
+      saveToMixtapeBtn: '+ Jadikan Mixtape',
+      tracksCountLabel: 'lagu',
+      openShortcut: 'Kelola & Putar Semua Playlist di Tab Playlist →',
     },
     searchPanel: {
       heading: 'Cari Lagu Studio Resmi',
@@ -424,23 +484,34 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
     },
     rackPanel: {
       heading: 'Koleksi Kaset',
+      savedTab: 'Tersimpan di Rak',
+      downloadedTab: 'Unduhan PC (Music/ALUN)',
+      savedNote: 'Daftar kaset yang Anda simpan di rak dan file audio drag-drop (dipisah dari unduhan PC agar tidak ganda).',
+      downloadedNote: 'File audio offline MP3/M4A hasil unduhan langsung dari komputer Anda.',
+      playAllBtn: '▶ Putar Semua',
+      offlineBadge: 'OFFLINE ✓',
       viewSpine: 'Rak Spine',
       viewGrid: 'Grid Kaset',
       view3d: 'Rak 3D',
       scanFolder: 'Scan Folder PC',
+      openFolder: 'Buka Folder',
       importFile: 'Impor File',
       activeShellLabel: 'CANGKANG KASET AKTIF:',
       customSkinBtn: '+ Skin Kustom',
       emptyHtmlPrefix:
-        'Rak kaset Anda masih kosong. Gunakan Cari Lagu di atas atau Impor File dari komputer.',
+        'Daftar kaset tersimpan masih kosong. Cari lagu atau impor file dari komputer.',
+      emptyDownloadedHint:
+        'Belum ada file di folder Music/ALUN. Tekan Unduh pada lagu di menu Cari Lagu.',
       empty3dTitle: 'Rak Kaset 3D masih kosong.',
-      empty3dSub: 'Cari katalog atau impor playlist untuk memajang kaset 3D di rak ini.',
+      empty3dSub: 'Simpan atau unduh lagu terlebih dahulu untuk memajang kaset 3D di sini.',
       rack3dCaption: 'Klik kaset di rak 3D untuk memutar',
       inspect360: 'Inspeksi 360°',
       downloadTitle: 'Unduh ke Music/ALUN',
+      deletePcTitle: 'Hapus file unduhan dari folder PC',
     },
     mixtapePanel: {
       heading: 'Rakit Mixtape (Side A / Side B)',
+      playAllBtn: '▶ Putar Mixtape',
       exportJCard: 'Unduh J-Card PNG',
       titlePlaceholder: 'Judul Mixtape baru (mis. Hujan Malam)...',
       createBtn: '+ Buat Kaset',
@@ -509,6 +580,17 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       ytdlpReady: 'yt-dlp Playlist & Audio Engine: Siap (Terpasang di Aplikasi)',
       ytdlpMissing: 'yt-dlp sistem belum terpasang; playlist YouTube tetap berjalan via InnerTube bawaan.',
       ytdlpHint: 'Opsional CLI sistem: winget install yt-dlp.yt-dlp',
+      updatesHeading: 'Pembaruan Aplikasi (GitHub Releases)',
+      currentVersionLabel: 'Versi terpasang:',
+      latestVersionLabel: 'Rilis GitHub terbaru:',
+      checkUpdateBtn: 'Periksa Update GitHub',
+      checkingUpdateBtn: 'Memeriksa...',
+      upToDateBadge: 'Sudah Terbaru',
+      updateReadyBadge: 'Update Baru Tersedia',
+      downloadInstallerBtn: 'Unduh Installer (.exe)',
+      downloadPortableBtn: 'Unduh Portable (.exe)',
+      openReleasePageBtn: 'Buka Halaman Rilis GitHub',
+      updateCheckError: 'Gagal memeriksa rilis GitHub.',
       backupTitle: 'Cadangkan & Impor Koleksi Musik',
       backupDesc:
         'Simpan seluruh rak kaset, susunan mixtape, lirik .lrc, riwayat Rewind, serta arsip ZIP lagu offline PC agar aman dipindah ke perangkat lain.',
@@ -604,6 +686,8 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       switchToDark: 'Switch to dark Type-II Chrome finish',
       languageLabel: 'Interface language',
       languageToggleAria: 'Switch language English / Indonesian',
+      playlistBtn: 'Playlist',
+      updateAvailableChip: 'Update',
     },
     boot: {
       ariaLabel: 'Initializing ALUN TPS-L2 Walkman',
@@ -632,9 +716,12 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       seekAria: 'Track playback position',
       volumeAria: 'Master volume',
       rackBtn: 'Rack',
+      playlistBtn: 'Playlists',
       mixtapeBtn: 'Mixtape',
       lyricsBtn: 'Lyrics',
       dspBtn: 'DSP',
+      activePlaylistPrefix: 'PLAYLIST QUEUE:',
+      clearQueueBtn: 'Exit Queue',
       stageLyricsShow: 'Stage Lyrics',
       stageLyricsHide: 'Hide Stage Lyrics',
       deck3d: '3D Deck',
@@ -669,12 +756,27 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       inspectBtn: 'Inspect 3D Tape',
     },
     panels: {
-      search: { eyebrow: 'DISCOVERY & PLAYLIST', title: 'Find Music & Import Playlist' },
-      rack: { eyebrow: 'PERSONAL COLLECTION', title: 'Your Cassette Rack' },
+      search: { eyebrow: 'DISCOVERY & CATALOG', title: 'Find Music & Picks' },
+      playlist: { eyebrow: 'SPOTIFY & YOUTUBE LINKS', title: 'Playlist Import & Player' },
+      rack: { eyebrow: 'SEPARATED LIBRARY', title: 'Saved Rack & PC Downloads' },
       mixtape: { eyebrow: 'MIXTAPE STUDIO', title: 'Build Side A / Side B Mixtape' },
       lyrics: { eyebrow: 'J-CARD LINER NOTES', title: 'Synced Track Lyrics' },
       dsp: { eyebrow: 'AUDIO ENGINE', title: 'DSP Equalizer & Ambient Mixer' },
-      settings: { eyebrow: 'SYSTEM & BACKUP', title: 'Settings & Collection Backup' },
+      settings: { eyebrow: 'SYSTEM & UPDATES', title: 'Settings, GitHub Updates & Backup' },
+    },
+    playlistPanel: {
+      pasteSectionTitle: 'Paste or Copy Spotify / YouTube Playlist Link',
+      pasteFromClipboard: 'Paste Clipboard',
+      clipboardError: 'Clipboard is empty or blocked.',
+      savedListHeading: 'Imported Playlists',
+      emptyPlaylists:
+        'No imported playlists yet. Paste a Spotify or YouTube link above and click Import Playlist.',
+      playAllBtn: '▶ Play All',
+      copyLinkBtn: 'Copy Link',
+      copiedBadge: 'Copied!',
+      saveToMixtapeBtn: '+ Create Mixtape',
+      tracksCountLabel: 'tracks',
+      openShortcut: 'Manage Links & Play Full Playlists in Playlists Tab →',
     },
     searchPanel: {
       heading: 'Search Official Studio Tracks',
@@ -711,23 +813,34 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
     },
     rackPanel: {
       heading: 'Cassette Collection',
+      savedTab: 'Saved Rack',
+      downloadedTab: 'PC Downloads (Music/ALUN)',
+      savedNote: 'Tracks saved to your rack and dropped local files, kept separate from PC downloads to avoid duplicates.',
+      downloadedNote: 'Offline MP3/M4A files saved directly in your Music/ALUN folder.',
+      playAllBtn: '▶ Play All',
+      offlineBadge: 'OFFLINE ✓',
       viewSpine: 'Spine Rack',
       viewGrid: 'Tape Grid',
       view3d: '3D Shelf',
       scanFolder: 'Scan PC Folder',
+      openFolder: 'Open Folder',
       importFile: 'Import Files',
       activeShellLabel: 'ACTIVE CASSETTE SHELL:',
       customSkinBtn: '+ Custom Skin',
       emptyHtmlPrefix:
-        'Your cassette rack is empty. Use Find Music above or Import Files from your laptop.',
+        'Your saved rack is empty. Search catalog tracks or drop audio files here.',
+      emptyDownloadedHint:
+        'No offline files in Music/ALUN yet. Click Download on any song in Find Music.',
       empty3dTitle: 'Your 3D Cassette Shelf is empty.',
-      empty3dSub: 'Search the catalog or import a playlist to display 3D tapes here.',
+      empty3dSub: 'Save or download tracks first to display 3D cassettes here.',
       rack3dCaption: 'Click a cassette on the 3D shelf to play',
       inspect360: '360° Inspect',
       downloadTitle: 'Download to Music/ALUN',
+      deletePcTitle: 'Delete downloaded file from PC folder',
     },
     mixtapePanel: {
       heading: 'Mixtape Builder (Side A / Side B)',
+      playAllBtn: '▶ Play Mixtape',
       exportJCard: 'Export J-Card PNG',
       titlePlaceholder: 'New mixtape title (e.g. Late Rain)...',
       createBtn: '+ New Tape',
@@ -796,6 +909,17 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       ytdlpReady: 'yt-dlp Playlist & Audio Engine: Ready (Bundled in App)',
       ytdlpMissing: 'System yt-dlp not found; YouTube playlists still resolve via built-in InnerTube.',
       ytdlpHint: 'Optional system CLI: winget install yt-dlp.yt-dlp',
+      updatesHeading: 'App Updates (GitHub Releases)',
+      currentVersionLabel: 'Installed version:',
+      latestVersionLabel: 'Latest GitHub release:',
+      checkUpdateBtn: 'Check GitHub Updates',
+      checkingUpdateBtn: 'Checking...',
+      upToDateBadge: 'Up to Date',
+      updateReadyBadge: 'Update Available',
+      downloadInstallerBtn: 'Download Installer (.exe)',
+      downloadPortableBtn: 'Download Portable (.exe)',
+      openReleasePageBtn: 'Open GitHub Release Page',
+      updateCheckError: 'Failed to check GitHub releases.',
       backupTitle: 'Backup & Restore Music Library',
       backupDesc:
         'Export your cassette rack, mixtape layouts, .lrc lyrics, Rewind stats, and offline PC audio ZIP archive for safe transfer across laptops.',
