@@ -44,6 +44,32 @@ export function setApiBaseUrl(url: string) {
   }
 }
 
+async function fetchBackend(path: string, init?: RequestInit): Promise<Response> {
+  const base = getApiBaseUrl();
+  const url = `${base}${path}`;
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    if (init?.signal?.aborted) throw err;
+    const ensurer = (
+      window as unknown as { alunDesktop?: { ensureBackend?: () => Promise<boolean> } }
+    ).alunDesktop?.ensureBackend;
+    if (ensurer) {
+      const alive = await ensurer().catch(() => false);
+      if (alive) {
+        try {
+          return await fetch(url, init);
+        } catch {
+          // Fall through to structured error
+        }
+      }
+    }
+    throw new Error(
+      'Server lokal ALUN (127.0.0.1:8787) tidak merespons. Pastikan aplikasi desktop berjalan normal atau mulai ulang ALUN.'
+    );
+  }
+}
+
 function mapServerItemToTrack(item: YtSearchItem, idx: number, base: string): Track {
   return {
     id: `yt-${item.videoId}`,
@@ -69,7 +95,7 @@ export async function searchCatalogTracks(query: string, signal?: AbortSignal): 
   if (!clean) return [];
 
   const base = getApiBaseUrl();
-  const res = await fetch(`${base}/api/yt/search?q=${encodeURIComponent(clean)}`, { signal });
+  const res = await fetchBackend(`/api/yt/search?q=${encodeURIComponent(clean)}`, { signal });
   if (!res.ok) {
     let msg = `Layanan katalog merespons status ${res.status}.`;
     try {
@@ -103,7 +129,7 @@ export async function findFallbackCandidates(
     params.set('exclude', excludeVideoIds.join(','));
   }
 
-  const res = await fetch(`${base}/api/yt/fallback?${params.toString()}`);
+  const res = await fetchBackend(`/api/yt/fallback?${params.toString()}`);
   if (!res.ok) return [];
 
   const data = (await res.json()) as { items?: YtSearchItem[] };
@@ -165,7 +191,7 @@ export async function importPlaylistCatalog(payload: {
   title?: string;
 }): Promise<PlaylistImportResult> {
   const base = getApiBaseUrl();
-  const res = await fetch(`${base}/api/playlist/import`, {
+  const res = await fetchBackend('/api/playlist/import', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -208,7 +234,7 @@ export async function downloadTrackOffline(params: {
   lrcText?: string;
 }): Promise<DownloadTrackResult> {
   const base = getApiBaseUrl();
-  const res = await fetch(`${base}/api/track/download`, {
+  const res = await fetchBackend('/api/track/download', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -237,7 +263,7 @@ interface PcLocalFileRow {
 
 export async function fetchPcLocalLibrary(): Promise<{ folder: string; tracks: Track[] }> {
   const base = getApiBaseUrl();
-  const res = await fetch(`${base}/api/local-library/list`);
+  const res = await fetchBackend('/api/local-library/list', { cache: 'no-store' });
   if (!res.ok) return { folder: '', tracks: [] };
   const body = (await res.json()) as { folder?: string; items?: PcLocalFileRow[] };
   const rows = Array.isArray(body.items) ? body.items : [];
@@ -267,14 +293,12 @@ export async function fetchPcLocalLibrary(): Promise<{ folder: string; tracks: T
 }
 
 export async function openPcDownloadFolder(): Promise<void> {
-  const base = getApiBaseUrl();
-  await fetch(`${base}/api/local-library/open-folder`, { method: 'POST' });
+  await fetchBackend('/api/local-library/open-folder', { method: 'POST' });
 }
 
 export async function deletePcLocalFile(fileName: string): Promise<void> {
-  const base = getApiBaseUrl();
-  const res = await fetch(
-    `${base}/api/local-library/file?name=${encodeURIComponent(fileName)}`,
+  const res = await fetchBackend(
+    `/api/local-library/file?name=${encodeURIComponent(fileName)}`,
     { method: 'DELETE' }
   );
   if (!res.ok) {
@@ -283,8 +307,7 @@ export async function deletePcLocalFile(fileName: string): Promise<void> {
 }
 
 export async function checkAppUpdates(): Promise<AppUpdateInfo> {
-  const base = getApiBaseUrl();
-  const res = await fetch(`${base}/api/app/update-check`);
+  const res = await fetchBackend('/api/app/update-check', { cache: 'no-store' });
   const body = (await res.json()) as AppUpdateInfo & { error?: string };
   if (!res.ok) {
     throw new Error(body.error || 'Gagal memeriksa update GitHub.');
@@ -318,7 +341,7 @@ export async function fetchMusicRecommendations(
   if (favoriteArtists.length > 0) {
     params.set('favorites', favoriteArtists.join('|'));
   }
-  const res = await fetch(`${base}/api/recommendations?${params.toString()}`);
+  const res = await fetchBackend(`/api/recommendations?${params.toString()}`);
   const body = (await res.json()) as {
     error?: string;
     mode?: string;
@@ -355,8 +378,7 @@ export interface SystemCapabilities {
 
 export async function fetchSystemCapabilities(): Promise<SystemCapabilities | null> {
   try {
-    const base = getApiBaseUrl();
-    const res = await fetch(`${base}/api/system/capabilities`);
+    const res = await fetchBackend('/api/system/capabilities', { cache: 'no-store' });
     if (!res.ok) return null;
     return (await res.json()) as SystemCapabilities;
   } catch {
@@ -367,9 +389,8 @@ export async function fetchSystemCapabilities(): Promise<SystemCapabilities | nu
 export async function uploadAudioBackupZip(
   file: File
 ): Promise<{ ok: boolean; restoredCount: number; folder: string }> {
-  const base = getApiBaseUrl();
   const buf = await file.arrayBuffer();
-  const res = await fetch(`${base}/api/backup/import-zip`, {
+  const res = await fetchBackend('/api/backup/import-zip', {
     method: 'POST',
     headers: { 'Content-Type': 'application/zip' },
     body: buf,

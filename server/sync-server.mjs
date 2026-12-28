@@ -82,6 +82,9 @@ const YTDLP_INFO = resolveYtDlpBinary();
 const YTDLP_BIN = YTDLP_INFO.bin;
 
 function readAppVersion() {
+  if (process.env.ALUN_APP_VERSION && String(process.env.ALUN_APP_VERSION).trim()) {
+    return String(process.env.ALUN_APP_VERSION).trim();
+  }
   try {
     const serverDir = path.dirname(fileURLToPath(import.meta.url));
     const pkgPath = path.resolve(serverDir, '..', 'package.json');
@@ -92,10 +95,18 @@ function readAppVersion() {
   } catch {
     // Fallback
   }
-  return '0.3.0';
+  return '0.3.1';
 }
 
 const APP_VERSION = readAppVersion();
+
+let cachedNodeRuntimeFlag = null;
+async function getYtDlpJsArgs() {
+  if (cachedNodeRuntimeFlag === null) {
+    cachedNodeRuntimeFlag = await probeBinary('node', ['--version']);
+  }
+  return cachedNodeRuntimeFlag ? ['--js-runtimes', 'node'] : [];
+}
 
 function parseSemverTuple(raw) {
   const clean = String(raw || '').replace(/^v/i, '').split('-')[0];
@@ -211,14 +222,33 @@ function buildBoundedRangeHeader(rawRange, totalBytes) {
   return `bytes=${start}-${totalBytes ? Math.min(end, totalBytes - 1) : end}`;
 }
 
-async function resolveAudioUrl(videoId) {
+async function probeStreamCandidate(url, ua = IOS_UA) {
+  try {
+    const res = await fetch(url, {
+      headers: {
+        Range: 'bytes=0-63',
+        'User-Agent': ua,
+      },
+      signal: AbortSignal.timeout(6000),
+    });
+    res.body?.cancel().catch(() => {});
+    return res.ok || res.status === 206;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveAudioUrl(videoId, options = {}) {
+  const skipClients = new Set(options.skipClients || []);
   const cached = streamCache.get(videoId);
-  if (cached && cached.expiresAt > Date.now()) {
+  if (cached && cached.expiresAt > Date.now() && !skipClients.has(cached.client)) {
     return cached;
   }
 
   const yt = await getInnerTube();
-  const clientsToTry = ['IOS', 'ANDROID', 'YTMUSIC_ANDROID', 'WEB'];
+  const clientsToTry = ['IOS', 'ANDROID', 'YTMUSIC_ANDROID', 'WEB'].filter(
+    (c) => !skipClients.has(c)
+  );
 
   for (const client of clientsToTry) {
     try {
@@ -226,9 +256,12 @@ async function resolveAudioUrl(videoId) {
       const fmt = info.chooseFormat({ type: 'audio', quality: 'best' });
       const url = await fmt.decipher(yt.session.player);
       if (url && url.startsWith('http')) {
+        const reachable = await probeStreamCandidate(url, IOS_UA);
+        if (!reachable) continue;
         const mimeType = fmt.mime_type?.split(';')[0] || 'audio/mp4';
         const totalBytes = Number.isFinite(fmt.content_length) ? Number(fmt.content_length) : null;
         const entry = {
+          client,
           url,
           mimeType,
           totalBytes,
@@ -242,11 +275,11 @@ async function resolveAudioUrl(videoId) {
     }
   }
 
+  const jsArgs = await getYtDlpJsArgs();
   const { stdout } = await execFileAsync(
     YTDLP_BIN,
     [
-      '--js-runtimes',
-      'node',
+      ...jsArgs,
       '-f',
       'bestaudio[ext=m4a]/bestaudio',
       '-g',
@@ -263,6 +296,7 @@ async function resolveAudioUrl(videoId) {
   }
 
   const entry = {
+    client: 'YTDLP',
     url: resolvedUrl,
     mimeType: 'audio/mp4',
     totalBytes: null,
@@ -590,9 +624,9 @@ async function downloadTrackToDisk({ videoId, title, artist, album = 'ALUN Colle
     }
   } else {
     const outputTemplate = path.join(DOWNLOAD_DIR, `${safeBase}.%(ext)s`);
+    const jsArgs = await getYtDlpJsArgs();
     const args = [
-      '--js-runtimes',
-      'node',
+      ...jsArgs,
       '-f',
       'ba[protocol=m3u8_native]/ba[protocol*=m3u8]/best[protocol*=m3u8]/bestaudio',
       '--extract-audio',
@@ -905,7 +939,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type',
     });
     res.end();
@@ -1303,7 +1337,9 @@ const server = http.createServer(async (req, res) => {
       let upstream = await fetch(resolved.url, { headers: upstreamHeaders });
       if (!upstream.ok && upstream.status !== 206) {
         streamCache.delete(videoId);
-        resolved = await resolveAudioUrl(videoId);
+        resolved = await resolveAudioUrl(videoId, {
+          skipClients: resolved.client ? [resolved.client] : [],
+        });
         upstream = await fetch(resolved.url, {
           headers: {
             Range: buildBoundedRangeHeader(req.headers.range, resolved.totalBytes),

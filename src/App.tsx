@@ -99,6 +99,7 @@ declare global {
   interface Window {
     alunDesktop?: {
       isDesktop: boolean;
+      ensureBackend?: () => Promise<boolean>;
       toggleMiniDesklet: () => void;
       setLocale?: (locale: 'id' | 'en') => void;
       updatePresence: (payload: {

@@ -32,7 +32,9 @@ describe('catalogRanker', () => {
 
   it('detects playlist URLs and parses CSV/text bulk lists', () => {
     expect(detectPlaylistSource('https://www.youtube.com/playlist?list=PL12345').kind).toBe('youtube-playlist');
-    expect(detectPlaylistSource('https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M').kind).toBe('spotify-playlist');
+    expect(detectPlaylistSource('https://music.youtube.com/playlist?list=PLXXpZtbAweV7JdcP').kind).toBe('youtube-playlist');
+    expect(detectPlaylistSource('https://music.youtube.com/browse/VLPL12345').kind).toBe('youtube-playlist');
+    expect(detectPlaylistSource('https://open.spotify.com/intl-id/playlist/37i9dQZF1DXcBWIGoYBM5M').kind).toBe('spotify-playlist');
 
     const parsed = parseBulkTrackLines(
       'Track Name,Artist Name(s),Album\n"August 10","Khruangbin","Con Todo El Mundo"\n1. Hindia - Evaluasi'

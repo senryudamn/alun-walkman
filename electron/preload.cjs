@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('alunDesktop', {
   isDesktop: true,
+  ensureBackend: () => ipcRenderer.invoke('alun:ensure-backend'),
   toggleMiniDesklet: () => ipcRenderer.send('alun:toggle-mini'),
   setLocale: (locale) => ipcRenderer.send('alun:set-locale', locale),
   updatePresence: (payload) => ipcRenderer.send('alun:update-presence', payload),

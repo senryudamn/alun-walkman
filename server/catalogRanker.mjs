@@ -120,9 +120,17 @@ export function detectPlaylistSource(input) {
     if (host.includes('youtube.com') || host.includes('youtu.be')) {
       const listId = u.searchParams.get('list');
       if (listId) return { kind: 'youtube-playlist', id: listId, url: raw };
+      const browseMatch = /\/browse\/VL([a-zA-Z0-9_-]+)/.exec(u.pathname);
+      if (browseMatch) {
+        return {
+          kind: 'youtube-playlist',
+          id: browseMatch[1],
+          url: `https://www.youtube.com/playlist?list=${browseMatch[1]}`,
+        };
+      }
     }
     if (host.includes('spotify.com')) {
-      const m = /\/(playlist|album|track)\/([a-zA-Z0-9]+)/.exec(u.pathname);
+      const m = /\/(?:intl-[a-z-]+\/)?(playlist|album|track)\/([a-zA-Z0-9]+)/.exec(u.pathname);
       if (m) return { kind: `spotify-${m[1]}`, entityType: m[1], id: m[2], url: raw };
     }
   } catch {

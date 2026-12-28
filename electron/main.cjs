@@ -87,33 +87,80 @@ function isPortAlive(port) {
   });
 }
 
-async function ensureBackendServer() {
-  const alreadyUp = await isPortAlive(8787);
-  if (alreadyUp) return;
+let backendStartPromise = null;
 
-  const unpackedEntry = app.isPackaged
-    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'server', 'sync-server.mjs')
-    : '';
-  const serverEntry =
-    unpackedEntry && fs.existsSync(unpackedEntry)
-      ? unpackedEntry
-      : path.join(__dirname, '..', 'server', 'sync-server.mjs');
-  backendProc = spawn(process.execPath, [serverEntry], {
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: '1',
-      ALUN_RESOURCES_DIR: process.resourcesPath || '',
-      HOST: '127.0.0.1',
-      PORT: '8787',
-    },
-    stdio: 'ignore',
-    windowsHide: true,
+function appendBackendLog(line) {
+  try {
+    const logPath = path.join(app.getPath('userData'), 'backend.log');
+    fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${line}\n`, 'utf8');
+  } catch {
+    // Ignore log errors
+  }
+}
+
+async function ensureBackendServer() {
+  if (await isPortAlive(8787)) return true;
+  if (backendStartPromise) return backendStartPromise;
+
+  backendStartPromise = (async () => {
+    const unpackedEntry = app.isPackaged
+      ? path.join(process.resourcesPath, 'app.asar.unpacked', 'server', 'sync-server.mjs')
+      : '';
+    const serverEntry =
+      unpackedEntry && fs.existsSync(unpackedEntry)
+        ? unpackedEntry
+        : path.join(__dirname, '..', 'server', 'sync-server.mjs');
+
+    let logFd = 'ignore';
+    try {
+      const logPath = path.join(app.getPath('userData'), 'backend.log');
+      fs.mkdirSync(path.dirname(logPath), { recursive: true });
+      logFd = fs.openSync(logPath, 'w');
+    } catch {
+      logFd = 'ignore';
+    }
+
+    appendBackendLog(`Starting backend: ${serverEntry} (resources=${process.resourcesPath || ''})`);
+
+    const proc = spawn(process.execPath, [serverEntry], {
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: '1',
+        ALUN_RESOURCES_DIR: process.resourcesPath || '',
+        ALUN_APP_VERSION: app.getVersion(),
+        HOST: '127.0.0.1',
+        PORT: '8787',
+      },
+      stdio: logFd === 'ignore' ? 'ignore' : ['ignore', logFd, logFd],
+      windowsHide: true,
+    });
+
+    backendProc = proc;
+    proc.on('exit', (code, signal) => {
+      appendBackendLog(`Backend exited (code=${code}, signal=${signal})`);
+      if (backendProc === proc) {
+        backendProc = null;
+      }
+      if (typeof logFd === 'number') {
+        try {
+          fs.closeSync(logFd);
+        } catch {
+          // Ignore close error
+        }
+      }
+    });
+
+    for (let i = 0; i < 50; i += 1) {
+      if (await isPortAlive(8787)) return true;
+      if (proc.exitCode !== null) return false;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return await isPortAlive(8787);
+  })().finally(() => {
+    backendStartPromise = null;
   });
 
-  for (let i = 0; i < 20; i += 1) {
-    if (await isPortAlive(8787)) break;
-    await new Promise((r) => setTimeout(r, 200));
-  }
+  return backendStartPromise;
 }
 
 function resolveAppIcon() {
@@ -243,6 +290,10 @@ async function createMainWindow() {
 
 ipcMain.on('alun:toggle-mini', () => {
   toggleMiniDeskletMode();
+});
+
+ipcMain.handle('alun:ensure-backend', async () => {
+  return await ensureBackendServer();
 });
 
 ipcMain.on('alun:set-locale', (_evt, locale) => {

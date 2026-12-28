@@ -134,6 +134,9 @@ export class AlunAudioEngine {
   private ytInitPromise: Promise<void> | null = null;
   private ytPollTimer: number | null = null;
   private pendingYtLoad: { videoId: string; autoplay: boolean } | null = null;
+  private playbackMode: 'audio-element' | 'yt-iframe' = 'audio-element';
+  private ytFallbackAttempted = false;
+  private desiredAutoplay = false;
   private disposed = false;
 
   private activeTrack: Track | null = null;
@@ -162,7 +165,7 @@ export class AlunAudioEngine {
     this.audioEl.preload = 'metadata';
 
     this.audioEl.addEventListener('timeupdate', () => {
-      if (this.activeTrack && this.activeTrack.source === 'local') {
+      if (this.activeTrack && this.playbackMode === 'audio-element') {
         const dur =
           Number.isFinite(this.audioEl.duration) && this.audioEl.duration > 0
             ? this.audioEl.duration
@@ -172,18 +175,46 @@ export class AlunAudioEngine {
     });
 
     this.audioEl.addEventListener('ended', () => {
-      if (this.activeTrack && this.activeTrack.source === 'local') {
+      if (this.activeTrack && this.playbackMode === 'audio-element') {
         this.isPlayingState = false;
         this.callbacks.onEnded();
       }
     });
 
     this.audioEl.addEventListener('error', () => {
-      if (this.activeTrack && this.activeTrack.source === 'local') {
+      if (!this.activeTrack || this.playbackMode !== 'audio-element') return;
+      if (this.activeTrack.source === 'youtube' && !this.ytFallbackAttempted) {
+        void this.fallbackToYtIframe(this.activeTrack, this.desiredAutoplay);
+        return;
+      }
+      if (this.activeTrack.source !== 'youtube') {
         this.isPlayingState = false;
-        this.callbacks.onError('Berkas audio lokal tidak dapat diputar oleh browser.');
+        this.callbacks.onError('Berkas audio tidak dapat diputar oleh dek.');
       }
     });
+  }
+
+  private async fallbackToYtIframe(track: Track, shouldAutoplay: boolean) {
+    if (this.disposed || this.ytFallbackAttempted || this.activeTrack?.id !== track.id) {
+      return;
+    }
+    this.ytFallbackAttempted = true;
+    this.playbackMode = 'yt-iframe';
+    this.ensureCrackleRunning(false);
+    if (this.ytHostEl) {
+      this.ytHostEl.style.visibility = 'visible';
+    }
+    const videoId = track.youtubeId ?? track.id.replace(/^yt-/, '');
+    try {
+      await this.ensureYtPlayer(videoId, shouldAutoplay);
+      if (shouldAutoplay && !this.disposed && this.activeTrack?.id === track.id) {
+        this.isPlayingState = true;
+        this.startYtPoller();
+      }
+    } catch {
+      this.isPlayingState = false;
+      this.callbacks.onError('Sumber stream lagu ini sedang tidak tersedia. Coba pilih lagu lain.');
+    }
   }
 
   private ensureContext(): AudioContext {
@@ -349,7 +380,10 @@ export class AlunAudioEngine {
             fs: 0,
             playsinline: 1,
             rel: 0,
-            origin: window.location.origin,
+            origin:
+              window.location.protocol === 'file:'
+                ? 'https://www.youtube.com'
+                : window.location.origin,
           },
           events: {
             onReady: () => {
@@ -432,7 +466,7 @@ export class AlunAudioEngine {
 
   private ensureCrackleRunning(active: boolean) {
     if (!this.ctx || !this.crackleGain) return;
-    if (active && this.effects.vinylCrackle > 0.01 && this.activeTrack?.source !== 'youtube') {
+    if (active && this.effects.vinylCrackle > 0.01 && this.playbackMode === 'audio-element') {
       if (!this.crackleSource) {
         const src = this.ctx.createBufferSource();
         src.buffer = createVinylCrackleBuffer(this.ctx);
@@ -608,13 +642,23 @@ export class AlunAudioEngine {
       this.ytHostEl.style.visibility = track?.source === 'youtube' ? 'visible' : 'hidden';
     }
     this.activeTrack = track;
+    this.ytFallbackAttempted = false;
+    this.desiredAutoplay = autoplay;
     if (!track) {
+      this.playbackMode = 'audio-element';
       this.isPlayingState = false;
       this.callbacks.onTimeUpdate(0, 0);
       return;
     }
 
-    if (track.source === 'youtube') {
+    const preferDirectStream =
+      track.source === 'youtube' &&
+      Boolean(track.streamUrl) &&
+      (window.location.protocol === 'file:' ||
+        Boolean((window as unknown as { alunDesktop?: { isDesktop?: boolean } }).alunDesktop?.isDesktop));
+
+    if (track.source === 'youtube' && !preferDirectStream) {
+      this.playbackMode = 'yt-iframe';
       const videoId = track.youtubeId ?? track.id.replace(/^yt-/, '');
       this.callbacks.onTimeUpdate(0, track.durationSec);
       try {
@@ -632,6 +676,7 @@ export class AlunAudioEngine {
       return;
     }
 
+    this.playbackMode = 'audio-element';
     const src = resolvedUrl ?? track.streamUrl;
     if (!src) {
       this.callbacks.onError('Alamat berkas audio tidak tersedia.');
@@ -642,19 +687,24 @@ export class AlunAudioEngine {
     }
 
     this.audioEl.src = src;
+    this.audioEl.preload = autoplay ? 'auto' : 'metadata';
     this.audioEl.playbackRate = this.effects.playbackRate;
     this.audioEl.load();
     this.callbacks.onTimeUpdate(0, track.durationSec);
 
     if (autoplay) {
       await this.play();
+    } else {
+      this.isPlayingState = false;
+      this.ensureCrackleRunning(false);
     }
   }
 
   async play() {
     if (!this.activeTrack) return;
+    this.desiredAutoplay = true;
 
-    if (this.activeTrack.source === 'youtube') {
+    if (this.playbackMode === 'yt-iframe') {
       const videoId = this.activeTrack.youtubeId ?? this.activeTrack.id.replace(/^yt-/, '');
       await this.ensureYtPlayer(videoId, true);
       this.applyYtAudioSettings();
@@ -684,6 +734,10 @@ export class AlunAudioEngine {
       this.isPlayingState = true;
       this.ensureCrackleRunning(true);
     } catch {
+      if (this.activeTrack.source === 'youtube') {
+        await this.fallbackToYtIframe(this.activeTrack, true);
+        return;
+      }
       this.isPlayingState = false;
       this.callbacks.onError('Browser memblokir pemutaran otomatis. Tekan Putar sekali lagi.');
     }
@@ -737,6 +791,7 @@ export class AlunAudioEngine {
   }
 
   pause() {
+    this.desiredAutoplay = false;
     this.isPlayingState = false;
     this.stopYtPoller();
     this.audioEl.pause();
@@ -753,7 +808,7 @@ export class AlunAudioEngine {
   seek(seconds: number) {
     if (!this.activeTrack) return;
     const clamped = Math.max(0, Math.min(this.activeTrack.durationSec, seconds));
-    if (this.activeTrack.source === 'youtube') {
+    if (this.playbackMode === 'yt-iframe') {
       this.ytPlayer?.seekTo(clamped, true);
       this.callbacks.onTimeUpdate(clamped, this.activeTrack.durationSec);
       return;
@@ -769,7 +824,7 @@ export class AlunAudioEngine {
       return { freq: this.freqBuffer, wave: this.waveBuffer, peak: 0 };
     }
 
-    if (this.activeTrack.source === 'youtube') {
+    if (this.playbackMode === 'yt-iframe') {
       const t = performance.now() / 1000;
       for (let i = 0; i < this.freqBuffer.length; i += 1) {
         const v = Math.max(
