@@ -1,0 +1,18 @@
+{
+  "name": "ALUN Walkman & Mixtape Player",
+  "short_name": "ALUN",
+  "description": "Tactile 3D Walkman & Mixtape desktop audio player.",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#141619",
+  "theme_color": "#141619",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

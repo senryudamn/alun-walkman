@@ -1,0 +1,55 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+dist-electron/
+release/
+out/
+
+# Desktop installers & archives
+*.exe
+*.msi
+*.dmg
+*.pkg
+*.AppImage
+*.deb
+*.rpm
+*.zip
+*.tar.gz
+
+# Environment & local secrets
+.env
+.env.*
+*.local
+*.pem
+*.key
+
+# Editor & OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/*
+!.vscode/extensions.json
+
+# Logs & caches
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+*.log
+.vite/
+coverage/
+
+# Android, Rust & local creative tool helpers
+android/
+capacitor.config.ts
+server-rust/
+tools/affinity/
+tools/cavalry/
+*.apk
+*.aab
+server-rust/target/
+
+# User audio & backup files
+Music/
+*.alun.json

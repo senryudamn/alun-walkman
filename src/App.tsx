@@ -1,0 +1,1726 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCassetteSkin } from './audio/cassetteSkins';
+import { AlunAudioEngine } from './audio/engine';
+import { BootSequence } from './components/BootSequence';
+import { CassetteShellSvg } from './components/CassetteArtwork';
+import { useI18n } from './i18n/I18nContext';
+import {
+  AlunMark,
+  NextIcon,
+  PauseIcon,
+  PlayIcon,
+  PrevIcon,
+  RepeatIcon,
+  SearchIcon,
+  ShuffleIcon,
+  ThemeMoonIcon,
+  ThemeSunIcon,
+  VolumeIcon,
+} from './components/Icons';
+import { RightPanel } from './components/RightPanel';
+import { ThreeCassetteInspectorModal } from './components/ThreeCassetteInspectorModal';
+import { ThreeWalkmanStage } from './components/ThreeWalkmanStage';
+import { VisualizerDeck } from './components/VisualizerDeck';
+import { WrappedModal } from './components/WrappedModal';
+import {
+  buildWrappedSummary,
+  isDecember26,
+  loadListeningHistory,
+  recordListeningDelta,
+  saveListeningHistory,
+} from './services/history';
+import {
+  findActiveLyricIndex,
+  formatTime,
+  parseLrc,
+  plainTextToLyrics,
+  serializeLrc,
+} from './services/lrc';
+import {
+  downloadTrackOffline,
+  fetchPcLocalLibrary,
+  fetchSyncedLyrics,
+  findFallbackCandidates,
+  importPlaylistCatalog,
+  openPcDownloadFolder,
+  searchCatalogTracks,
+} from './services/online';
+import { generateRoomCode, RoomSyncClient, type SyncTransportMode } from './services/roomSync';
+import {
+  deleteAudioBlob,
+  getAudioBlob,
+  loadAllLyricsMap,
+  loadAmbientMix,
+  loadCustomSkins,
+  loadEffects,
+  loadFavoriteArtists,
+  loadLocalTracksMeta,
+  loadMixtapes,
+  loadTheme,
+  loadTrackLyrics,
+  loadVolume,
+  loadYoutubeRack,
+  mergeLyricsMap,
+  saveAmbientMix,
+  saveAudioBlob,
+  saveCustomSkins,
+  saveEffects,
+  saveFavoriteArtists,
+  saveLocalTracksMeta,
+  saveMixtapes,
+  saveTheme,
+  saveTrackLyrics,
+  saveVolume,
+  saveYoutubeRack,
+} from './services/storage';
+import type {
+  AmbientMixState,
+  AudioEffects,
+  CassetteSkinId,
+  CustomCassetteSkin,
+  ListeningEvent,
+  MixtapeCollection,
+  PanelTab,
+  RackViewMode,
+  RepeatMode,
+  SearchResultState,
+  SyncRoomState,
+  ThemeMode,
+  Track,
+} from './types/music';
+
+declare global {
+  interface Window {
+    alunDesktop?: {
+      isDesktop: boolean;
+      toggleMiniDesklet: () => void;
+      setLocale?: (locale: 'id' | 'en') => void;
+      updatePresence: (payload: {
+        title: string;
+        artist: string;
+        isPlaying: boolean;
+        durationSec: number;
+      }) => void;
+      onMediaKey: (handler: (action: 'play-pause' | 'next' | 'prev') => void) => () => void;
+    };
+  }
+}
+
+const DEFAULT_EFFECTS: AudioEffects = {
+  eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  vinylWarmth: 0.18,
+  vinylCrackle: 0,
+  stereoWidth: 0.28,
+  playbackRate: 1,
+  crossfadeSec: 2,
+  normalize: true,
+};
+
+const LOCAL_PALETTES = [
+  { base: '#23272E', mid: '#3A4352', accent: '#D86A3B' },
+  { base: '#1D2D48', mid: '#324B74', accent: '#C98A4B' },
+  { base: '#B82328', mid: '#7C1519', accent: '#F2EFE9' },
+];
+
+const LOCAL_SKINS: CassetteSkinId[] = [
+  'bubblegum',
+  'sky-mint',
+  'mustard-tape',
+  'craftsman-red',
+  'cherry-bomb',
+  'midnight-navy',
+  'kraft-paper',
+  'walkman-a60',
+];
+
+function hydrateSavedLyrics(track: Track): Track {
+  const savedRaw = loadTrackLyrics(track.id);
+  if (!savedRaw) return track;
+  const parsed = parseLrc(savedRaw);
+  const lyrics = parsed.length > 0 ? parsed : plainTextToLyrics(savedRaw);
+  return { ...track, lyrics };
+}
+
+function readFileDuration(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    const tempUrl = URL.createObjectURL(file);
+    const probe = new Audio();
+    probe.preload = 'metadata';
+    const done = (dur: number) => {
+      URL.revokeObjectURL(tempUrl);
+      resolve(Number.isFinite(dur) && dur > 0 ? dur : 180);
+    };
+    probe.onloadedmetadata = () => done(probe.duration);
+    probe.onerror = () => done(180);
+    probe.src = tempUrl;
+  });
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+export function App() {
+  const { locale, setLocale, t } = useI18n();
+  const isDesktopApp = Boolean(window.alunDesktop?.isDesktop);
+  const [showBoot, setShowBoot] = useState(true);
+  const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
+  const [walkmanView, setWalkmanView] = useState<'3d' | '2d'>('3d');
+  const [stageLyricsOpen, setStageLyricsOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [doorEjecting, setDoorEjecting] = useState(false);
+
+  const [localTracks, setLocalTracks] = useState<Track[]>(() =>
+    loadLocalTracksMeta().map(hydrateSavedLyrics)
+  );
+  const [pcFolderTracks, setPcFolderTracks] = useState<Track[]>([]);
+  const [downloadFolderPath, setDownloadFolderPath] = useState('');
+  const [youtubeRack, setYoutubeRack] = useState<Track[]>(() =>
+    loadYoutubeRack().map(hydrateSavedLyrics)
+  );
+  const [externalTrack, setExternalTrack] = useState<Track | null>(null);
+
+  const library = useMemo(
+    () => [...youtubeRack, ...pcFolderTracks, ...localTracks],
+    [youtubeRack, pcFolderTracks, localTracks]
+  );
+
+  const [currentTrackId, setCurrentTrackId] = useState<string | null>(
+    () => youtubeRack[0]?.id ?? localTracks[0]?.id ?? null
+  );
+
+  const currentTrack = useMemo(() => {
+    if (!currentTrackId) return null;
+    if (externalTrack && externalTrack.id === currentTrackId) return externalTrack;
+    return library.find((t) => t.id === currentTrackId) ?? library[0] ?? null;
+  }, [externalTrack, currentTrackId, library]);
+
+  const currentTrackIdx = useMemo(() => {
+    if (!currentTrack) return 0;
+    return Math.max(0, library.findIndex((t) => t.id === currentTrack.id));
+  }, [library, currentTrack]);
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTimeSec, setCurrentTimeSec] = useState(0);
+  const [durationSec, setDurationSec] = useState(currentTrack?.durationSec ?? 0);
+  const [volume, setVolume] = useState(() => loadVolume());
+  const [muted, setMuted] = useState(false);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState<RepeatMode>('all');
+
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<PanelTab>('rack');
+  const [rackView, setRackView] = useState<RackViewMode>('spine');
+  const [forceLandscapeMobile, setForceLandscapeMobile] = useState(false);
+
+  const [effects, setEffects] = useState<AudioEffects>(() => loadEffects() ?? DEFAULT_EFFECTS);
+  const [ambientMix, setAmbientMix] = useState<AmbientMixState>(() => loadAmbientMix());
+  const [mixtapes, setMixtapes] = useState<MixtapeCollection[]>(() => loadMixtapes());
+  const [customSkins, setCustomSkins] = useState<CustomCassetteSkin[]>(() => loadCustomSkins());
+  const [favoriteArtists, setFavoriteArtists] = useState<string[]>(() => loadFavoriteArtists());
+  const [listeningHistory, setListeningHistory] = useState<ListeningEvent[]>(() =>
+    loadListeningHistory()
+  );
+  const [wrappedOpen, setWrappedOpen] = useState(false);
+  const wrappedSummary = useMemo(
+    () => buildWrappedSummary(listeningHistory),
+    [listeningHistory]
+  );
+
+  const detectedArtists = useMemo(() => {
+    const names = [
+      ...wrappedSummary.topArtists.map((a) => a.artist),
+      ...library.map((t) => t.artist),
+    ].filter((n) => Boolean(n && !/^mixtape|^artis|^koleksi/i.test(n)));
+    return Array.from(new Set(names)).slice(0, 10);
+  }, [wrappedSummary.topArtists, library]);
+
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadStatusMsg, setDownloadStatusMsg] = useState<string | null>(null);
+  const [playlistImporting, setPlaylistImporting] = useState(false);
+  const [playlistStatusMsg, setPlaylistStatusMsg] = useState<string | null>(null);
+
+  const [searchState, setSearchState] = useState<SearchResultState>({
+    status: 'idle',
+    query: '',
+    items: [],
+  });
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [lyricsStatusMessage, setLyricsStatusMessage] = useState<string | null>(null);
+
+  const [roomState, setRoomState] = useState<SyncRoomState | null>(null);
+  const [syncMode, setSyncMode] = useState<SyncTransportMode>('disconnected');
+
+  const engineRef = useRef<AlunAudioEngine | null>(null);
+  const syncRef = useRef<RoomSyncClient | null>(null);
+  const applyingRemoteRef = useRef(false);
+  const triedFallbackIdsRef = useRef<Set<string>>(new Set());
+  const fallbackQueueRef = useRef<Track[]>([]);
+  const fallbackOriginRef = useRef<Track | null>(null);
+  const libraryRef = useRef(library);
+  const currentTrackRef = useRef(currentTrack);
+  const shuffleRef = useRef(shuffle);
+  const repeatRef = useRef(repeat);
+  const isPlayingRef = useRef(isPlaying);
+  const currentTimeRef = useRef(currentTimeSec);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const lyricsAbortRef = useRef<AbortController | null>(null);
+  const autoFetchedIdsRef = useRef<Set<string>>(new Set());
+
+  libraryRef.current = library;
+  currentTrackRef.current = currentTrack;
+  shuffleRef.current = shuffle;
+  repeatRef.current = repeat;
+  isPlayingRef.current = isPlaying;
+  currentTimeRef.current = currentTimeSec;
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    saveTheme(theme);
+  }, [theme]);
+
+  // Sync downloaded tracks from Music/ALUN folder on launch
+  const syncPcLibrary = useCallback(async () => {
+    try {
+      const res = await fetchPcLocalLibrary();
+      setDownloadFolderPath(res.folder);
+      setPcFolderTracks(res.tracks.map(hydrateSavedLyrics));
+    } catch {
+      // Backend might be offline in pure static preview
+    }
+  }, []);
+
+  useEffect(() => {
+    void syncPcLibrary();
+  }, [syncPcLibrary]);
+
+  // Dec 26 automatic Rewind greeting (strictly only on Dec 26 when real listening data exists)
+  useEffect(() => {
+    if (isDecember26() && wrappedSummary.hasData) {
+      const key = `alun.rewound.${new Date().getFullYear()}`;
+      if (!sessionStorage.getItem(key)) {
+        sessionStorage.setItem(key, '1');
+        const id = window.setTimeout(() => setWrappedOpen(true), 1900);
+        return () => window.clearTimeout(id);
+      }
+    }
+    return undefined;
+  }, [wrappedSummary.hasData]);
+
+  // Record real playback listening delta every 5 seconds while playing
+  useEffect(() => {
+    if (!isPlaying || !currentTrack) return;
+    const id = window.setInterval(() => {
+      if (!currentTrackRef.current) return;
+      setListeningHistory((prev) => {
+        const updated = recordListeningDelta(prev, currentTrackRef.current!, 5, false);
+        saveListeningHistory(updated);
+        return updated;
+      });
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [isPlaying, currentTrack?.id]);
+
+  // Sync presence with desktop Electron wrapper (Discord RPC & Tray tooltip)
+  useEffect(() => {
+    if (!window.alunDesktop?.updatePresence || !currentTrack) return;
+    window.alunDesktop.updatePresence({
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      isPlaying,
+      durationSec: currentTrack.durationSec,
+    });
+  }, [currentTrack?.id, currentTrack?.title, currentTrack?.artist, isPlaying]);
+
+  const publishRoomUpdate = useCallback(
+    (track: Track | null, playing: boolean, positionSec: number, lastEvent: string) => {
+      if (applyingRemoteRef.current || !syncRef.current || !track) return;
+      syncRef.current.publish({
+        trackId: track.id,
+        trackTitle: track.title,
+        trackArtist: track.artist,
+        isPlaying: playing,
+        positionSec,
+        updatedAt: Date.now(),
+        lastEvent,
+      });
+    },
+    []
+  );
+
+  const loadAndPlayTrack = useCallback(
+    async (track: Track | null, autoplay = true, emitSync = true, seekToSec = 0) => {
+      setErrorBanner(null);
+      setLyricsStatusMessage(null);
+      setCurrentTrackId(track?.id ?? null);
+      setDurationSec(track?.durationSec ?? 0);
+      setCurrentTimeSec(seekToSec);
+
+      if (track) {
+        setDoorEjecting(true);
+        window.setTimeout(() => setDoorEjecting(false), 420);
+      }
+
+      if (!track) {
+        await engineRef.current?.loadTrack(null, undefined, false);
+        setIsPlaying(false);
+        return;
+      }
+
+      if (track.source === 'youtube') {
+        setExternalTrack(hydrateSavedLyrics(track));
+      }
+
+      const engine = engineRef.current;
+      if (!engine) return;
+
+      let resolvedUrl: string | undefined;
+      if (track.source === 'local') {
+        if (track.streamUrl) {
+          resolvedUrl = track.streamUrl;
+        } else if (track.localFileKey) {
+          try {
+            const blob = await getAudioBlob(track.localFileKey);
+            if (!blob) {
+              setErrorBanner('File audio lokal tidak ditemukan di penyimpanan browser.');
+              setIsPlaying(false);
+              return;
+            }
+            resolvedUrl = URL.createObjectURL(blob);
+          } catch {
+            setErrorBanner('Gagal membaca file audio lokal dari IndexedDB.');
+            setIsPlaying(false);
+            return;
+          }
+        }
+      }
+
+      await engine.loadTrack(track, resolvedUrl, autoplay);
+      if (seekToSec > 0) {
+        engine.seek(seekToSec);
+      }
+      setIsPlaying(autoplay);
+      if (autoplay) {
+        setListeningHistory((prev) => {
+          const updated = recordListeningDelta(prev, track, 0, true);
+          saveListeningHistory(updated);
+          return updated;
+        });
+      }
+      if (emitSync) {
+        publishRoomUpdate(
+          track,
+          autoplay,
+          seekToSec,
+          autoplay ? 'Memutar kaset baru' : 'Mengganti kaset'
+        );
+      }
+    },
+    [publishRoomUpdate]
+  );
+
+  const handleTrackStep = useCallback(
+    (direction: 1 | -1) => {
+      const list = libraryRef.current;
+      if (list.length === 0) return;
+      const curIdx = currentTrackRef.current
+        ? list.findIndex((t) => t.id === currentTrackRef.current?.id)
+        : -1;
+      let nextTrack: Track;
+      if (shuffleRef.current && list.length > 1) {
+        let pick = curIdx;
+        while (pick === curIdx) {
+          pick = Math.floor(Math.random() * list.length);
+        }
+        nextTrack = list[pick];
+      } else {
+        const base = curIdx === -1 ? 0 : curIdx;
+        const nextIdx = (base + direction + list.length) % list.length;
+        nextTrack = list[nextIdx];
+      }
+      void loadAndPlayTrack(nextTrack, true);
+    },
+    [loadAndPlayTrack]
+  );
+
+  useEffect(() => {
+    const engine = new AlunAudioEngine({
+      onTimeUpdate: (sec, dur) => {
+        setCurrentTimeSec(sec);
+        if (dur > 0) setDurationSec(dur);
+      },
+      onEnded: () => {
+        if (repeatRef.current === 'one') {
+          engineRef.current?.seek(0);
+          void engineRef.current?.play();
+          setIsPlaying(true);
+          return;
+        }
+        const list = libraryRef.current;
+        const idx = currentTrackRef.current
+          ? list.findIndex((t) => t.id === currentTrackRef.current?.id)
+          : -1;
+        const isLast = idx === list.length - 1;
+        if (repeatRef.current === 'off' && isLast) {
+          setIsPlaying(false);
+          return;
+        }
+        handleTrackStep(1);
+      },
+      onError: (msg) => {
+        setIsPlaying(false);
+        setErrorBanner(msg);
+      },
+      onEmbedBlocked: (blockedTrack) => {
+        if (blockedTrack.youtubeId) {
+          triedFallbackIdsRef.current.add(blockedTrack.youtubeId);
+        }
+
+        const origin = fallbackOriginRef.current ?? blockedTrack;
+        if (!fallbackOriginRef.current) {
+          fallbackOriginRef.current = blockedTrack;
+        }
+
+        const tryNextFromQueue = () => {
+          const nextCandidate = fallbackQueueRef.current.shift();
+          if (!nextCandidate) {
+            fallbackOriginRef.current = null;
+            setIsPlaying(false);
+            setErrorBanner(
+              `Semua sumber untuk "${origin.title}" dibatasi. Tekan Unduh di katalog untuk memutar versi lokal.`
+            );
+            return;
+          }
+          if (nextCandidate.youtubeId) {
+            triedFallbackIdsRef.current.add(nextCandidate.youtubeId);
+          }
+          const preserved: Track = {
+            ...nextCandidate,
+            coverUrl: origin.coverUrl ?? nextCandidate.coverUrl,
+            cassetteSkin: origin.cassetteSkin ?? nextCandidate.cassetteSkin,
+            sideLabel: origin.sideLabel ?? nextCandidate.sideLabel,
+            title: origin.title,
+            artist: origin.artist,
+          };
+          void loadAndPlayTrack(preserved, true, false);
+        };
+
+        if (fallbackQueueRef.current.length > 0) {
+          tryNextFromQueue();
+          return;
+        }
+
+        setErrorBanner(`Menyiapkan sumber audio alternatif untuk "${origin.title}"...`);
+        void findFallbackCandidates(origin.title, origin.artist, [
+          ...triedFallbackIdsRef.current,
+        ])
+          .then((candidates) => {
+            fallbackQueueRef.current = candidates;
+            tryNextFromQueue();
+          })
+          .catch(() => {
+            fallbackOriginRef.current = null;
+            setIsPlaying(false);
+            setErrorBanner(`Gagal memuat sumber audio alternatif untuk "${origin.title}".`);
+          });
+      },
+    });
+
+    engine.applyEffects(effects);
+    engine.setAmbientMix(ambientMix);
+    engine.setVolume(volume, muted);
+    engineRef.current = engine;
+    if (currentTrackRef.current) {
+      void engine.loadTrack(currentTrackRef.current, undefined, false);
+    }
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const sync = new RoomSyncClient({
+      onModeChange: (mode) => setSyncMode(mode),
+      onState: (next) => {
+        setRoomState(next);
+        const trackMatch = libraryRef.current.find((t) => t.id === next.trackId);
+        if (!trackMatch) return;
+
+        applyingRemoteRef.current = true;
+        const trackChanged = currentTrackRef.current?.id !== trackMatch.id;
+        const drifted = Math.abs(currentTimeRef.current - next.positionSec) > 2.2;
+
+        if (trackChanged) {
+          void loadAndPlayTrack(trackMatch, next.isPlaying, false, next.positionSec).finally(
+            () => {
+              applyingRemoteRef.current = false;
+            }
+          );
+        } else {
+          if (drifted) {
+            engineRef.current?.seek(next.positionSec);
+            setCurrentTimeSec(next.positionSec);
+          }
+          if (next.isPlaying && !isPlayingRef.current) {
+            void engineRef.current?.play();
+            setIsPlaying(true);
+          } else if (!next.isPlaying && isPlayingRef.current) {
+            engineRef.current?.pause();
+            setIsPlaying(false);
+          }
+          applyingRemoteRef.current = false;
+        }
+      },
+    });
+    syncRef.current = sync;
+    return () => {
+      sync.leave();
+      syncRef.current = null;
+    };
+  }, [loadAndPlayTrack]);
+
+  useEffect(() => {
+    engineRef.current?.setVolume(volume, muted);
+    saveVolume(volume);
+  }, [volume, muted]);
+
+  useEffect(() => {
+    engineRef.current?.applyEffects(effects);
+    saveEffects(effects);
+  }, [effects]);
+
+  useEffect(() => {
+    engineRef.current?.setAmbientMix(ambientMix);
+    saveAmbientMix(ambientMix);
+  }, [ambientMix]);
+
+  useEffect(() => {
+    saveLocalTracksMeta(localTracks);
+  }, [localTracks]);
+
+  useEffect(() => {
+    saveYoutubeRack(youtubeRack);
+  }, [youtubeRack]);
+
+  useEffect(() => {
+    saveMixtapes(mixtapes);
+  }, [mixtapes]);
+
+  useEffect(() => {
+    saveCustomSkins(customSkins);
+  }, [customSkins]);
+
+  useEffect(() => {
+    saveFavoriteArtists(favoriteArtists);
+  }, [favoriteArtists]);
+
+  useEffect(() => {
+    if (sleepRemainingSec === null) return;
+    const id = window.setInterval(() => {
+      setSleepRemainingSec((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          engineRef.current?.pause();
+          setIsPlaying(false);
+          setErrorBanner('Sleep timer selesai. Pemutaran dihentikan otomatis.');
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepRemainingSec]);
+
+  const handleExportJsonBackup = () => {
+    const bundle = {
+      format: 'alun-backup-v2',
+      exportedAt: new Date().toISOString(),
+      youtubeRack,
+      localTracksMeta: localTracks,
+      mixtapes,
+      customSkins,
+      favoriteArtists,
+      listeningHistory,
+      lyricsMap: loadAllLyricsMap(),
+    };
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `alun-backup-${new Date().toISOString().slice(0, 10)}.alun.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportJsonBackup = async (file: File) => {
+    const text = await file.text();
+    const parsed = JSON.parse(text) as {
+      youtubeRack?: Track[];
+      mixtapes?: MixtapeCollection[];
+      customSkins?: CustomCassetteSkin[];
+      favoriteArtists?: string[];
+      listeningHistory?: ListeningEvent[];
+      lyricsMap?: Record<string, string>;
+    };
+    if (Array.isArray(parsed.youtubeRack)) {
+      setYoutubeRack((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        return [...parsed.youtubeRack!.filter((t) => !seen.has(t.id)), ...prev];
+      });
+    }
+    if (Array.isArray(parsed.mixtapes)) {
+      setMixtapes((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        return [...parsed.mixtapes!.filter((m) => !seen.has(m.id)), ...prev];
+      });
+    }
+    if (Array.isArray(parsed.customSkins)) {
+      setCustomSkins((prev) => {
+        const seen = new Set(prev.map((s) => s.id));
+        return [...parsed.customSkins!.filter((s) => !seen.has(s.id)), ...prev];
+      });
+    }
+    if (Array.isArray(parsed.favoriteArtists)) {
+      setFavoriteArtists((prev) => Array.from(new Set([...prev, ...parsed.favoriteArtists!])));
+    }
+    if (Array.isArray(parsed.listeningHistory)) {
+      setListeningHistory((prev) => {
+        const merged = [...prev];
+        for (const ev of parsed.listeningHistory!) {
+          if (!merged.some((x) => x.trackId === ev.trackId)) {
+            merged.push(ev);
+          }
+        }
+        saveListeningHistory(merged);
+        return merged;
+      });
+    }
+    if (parsed.lyricsMap && typeof parsed.lyricsMap === 'object') {
+      mergeLyricsMap(parsed.lyricsMap);
+    }
+  };
+
+  const openDrawerTab = useCallback((tab: PanelTab) => {
+    setActiveTab(tab);
+    setDrawerOpen(true);
+  }, []);
+
+  const togglePlay = useCallback(async () => {
+    if (!currentTrack) {
+      openDrawerTab('search');
+      return;
+    }
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (isPlaying) {
+      engine.pause();
+      setIsPlaying(false);
+      publishRoomUpdate(currentTrack, false, currentTimeSec, 'Pemutaran dijeda');
+    } else {
+      setErrorBanner(null);
+      await engine.play();
+      setIsPlaying(true);
+      publishRoomUpdate(currentTrack, true, currentTimeSec, 'Pemutaran dilanjutkan');
+    }
+  }, [currentTimeSec, currentTrack, isPlaying, openDrawerTab, publishRoomUpdate]);
+
+  // Listen for desktop Electron hardware media keys (Play/Pause, Next, Previous)
+  useEffect(() => {
+    if (!window.alunDesktop?.onMediaKey) return;
+    return window.alunDesktop.onMediaKey((action) => {
+      if (action === 'play-pause') void togglePlay();
+      else if (action === 'next') handleTrackStep(1);
+      else if (action === 'prev') handleTrackStep(-1);
+    });
+  }, [togglePlay, handleTrackStep]);
+
+  const handleStop = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.pause();
+    engine.seek(0);
+    setIsPlaying(false);
+    setCurrentTimeSec(0);
+    publishRoomUpdate(currentTrack, false, 0, 'Pemutaran dihentikan');
+  }, [currentTrack, publishRoomUpdate]);
+
+  const handleSeek = useCallback(
+    (sec: number) => {
+      if (!currentTrack) return;
+      engineRef.current?.seek(sec);
+      setCurrentTimeSec(sec);
+      publishRoomUpdate(currentTrack, isPlaying, sec, `Loncat ke ${formatTime(sec)}`);
+    },
+    [currentTrack, isPlaying, publishRoomUpdate]
+  );
+
+  const enterLandscapeFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      setForceLandscapeMobile((prev) => !prev);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (wrappedOpen) {
+          setWrappedOpen(false);
+          return;
+        }
+        if (inspectorOpen) {
+          setInspectorOpen(false);
+          return;
+        }
+        if (drawerOpen) {
+          setDrawerOpen(false);
+          return;
+        }
+      }
+      const target = e.target as HTMLElement | null;
+      const inField =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openDrawerTab('search');
+        window.setTimeout(() => document.getElementById('catalog-search')?.focus(), 40);
+        return;
+      }
+
+      if (inField || inspectorOpen || wrappedOpen) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        void togglePlay();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleSeek(Math.min(durationSec, currentTimeSec + 5));
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleSeek(Math.max(0, currentTimeSec - 5));
+      } else if (e.key.toLowerCase() === 'j') {
+        handleTrackStep(-1);
+      } else if (e.key.toLowerCase() === 'k') {
+        handleTrackStep(1);
+      } else if (e.key.toLowerCase() === 'm') {
+        setMuted((prev) => !prev);
+      } else if (e.key.toLowerCase() === 'l') {
+        openDrawerTab('lyrics');
+      } else if (e.key.toLowerCase() === 'e') {
+        openDrawerTab('dsp');
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    currentTimeSec,
+    drawerOpen,
+    durationSec,
+    handleSeek,
+    handleTrackStep,
+    inspectorOpen,
+    openDrawerTab,
+    togglePlay,
+    wrappedOpen,
+  ]);
+
+  const handleImportFiles = async (fileList: FileList) => {
+    const accepted = Array.from(fileList).filter(
+      (f) => f.type.startsWith('audio/') || /\.(mp3|flac|wav|m4a|ogg|opus|aac)$/i.test(f.name)
+    );
+    if (accepted.length === 0) {
+      setErrorBanner('Format file tidak didukung. Pilih MP3, FLAC, WAV, M4A, OGG, atau OPUS.');
+      return;
+    }
+
+    const imported: Track[] = [];
+    for (let i = 0; i < accepted.length; i += 1) {
+      const file = accepted[i];
+      const key = `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const duration = await readFileDuration(file);
+      try {
+        await saveAudioBlob(key, file);
+      } catch {
+        setErrorBanner('Penyimpanan IndexedDB penuh. Beberapa file tidak dapat disimpan permanen.');
+      }
+
+      const rawName = file.name.replace(/\.[^/.]+$/, '').replace(/_/g, ' ');
+      const parts = rawName.split(' - ');
+      const artist = parts.length > 1 ? parts[0].trim() : 'Mixtape Lokal';
+      const title = parts.length > 1 ? parts.slice(1).join(' - ').trim() : rawName.trim();
+
+      imported.push({
+        id: key,
+        title: title || 'Tanpa Judul',
+        artist,
+        album: 'Kaset Impor',
+        durationSec: duration,
+        source: 'local',
+        cassetteSkin: LOCAL_SKINS[(localTracks.length + i) % LOCAL_SKINS.length],
+        sideLabel: (localTracks.length + i) % 2 === 0 ? 'SIDE A' : 'SIDE B',
+        localFileKey: key,
+        mimeType: file.type || 'audio/mpeg',
+        fileSizeBytes: file.size,
+        palette: LOCAL_PALETTES[(localTracks.length + i) % LOCAL_PALETTES.length],
+        lyrics: [],
+        note: `Kaset lokal ${(file.size / (1024 * 1024)).toFixed(2)} MB disimpan di perangkat Anda.`,
+      });
+    }
+
+    setLocalTracks((prev) => [...imported, ...prev]);
+    setErrorBanner(null);
+    if (imported[0]) {
+      await loadAndPlayTrack(imported[0], true);
+    }
+  };
+
+  const handleSaveYoutubeToRack = (track: Track) => {
+    setYoutubeRack((prev) => (prev.some((t) => t.id === track.id) ? prev : [track, ...prev]));
+  };
+
+  const handleDownloadTrack = async (track: Track, format: 'mp3' | 'm4a') => {
+    const videoId = track.youtubeId || track.id.replace(/^yt-/, '');
+    if (!videoId) return;
+    setDownloadingId(track.id);
+    setDownloadStatusMsg(`Mengunduh "${track.title}" (${format.toUpperCase()}) ke folder Music/ALUN...`);
+    try {
+      const lrcRaw = track.lyrics.length > 0 ? serializeLrc(track.lyrics) : '';
+      const res = await downloadTrackOffline({
+        videoId,
+        title: track.title,
+        artist: track.artist,
+        format,
+        lrcText: lrcRaw,
+      });
+      setDownloadStatusMsg(`Tersimpan offline: ${res.fileName} (${(res.sizeBytes / (1024 * 1024)).toFixed(1)} MB)`);
+      await syncPcLibrary();
+    } catch (err) {
+      setDownloadStatusMsg(
+        `Gagal mengunduh "${track.title}": ${err instanceof Error ? err.message : 'Kesalahan server.'}`
+      );
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleImportPlaylist = async (payload: { url?: string; text?: string }) => {
+    setPlaylistImporting(true);
+    setPlaylistStatusMsg('Membaca dan mencocokkan lagu resmi ke rak...');
+    try {
+      const res = await importPlaylistCatalog(payload);
+      if (res.tracks.length === 0) {
+        setPlaylistStatusMsg('Tidak ada lagu yang berhasil dicocokkan dari tautan atau daftar tersebut.');
+        return;
+      }
+
+      setYoutubeRack((prev) => {
+        const existingIds = new Set(prev.map((t) => t.id));
+        const additions = res.tracks.filter((t) => !existingIds.has(t.id));
+        return [...additions, ...prev];
+      });
+
+      const newMixtape: MixtapeCollection = {
+        id: `mix-${Date.now()}`,
+        title: res.playlistTitle,
+        tapeLength: 60,
+        skinId: 'midnight-navy',
+        sideA: res.tracks.slice(0, Math.ceil(res.tracks.length / 2)).map((t) => t.id),
+        sideB: res.tracks.slice(Math.ceil(res.tracks.length / 2)).map((t) => t.id),
+        createdAt: Date.now(),
+      };
+      setMixtapes((prev) => [newMixtape, ...prev]);
+
+      setPlaylistStatusMsg(
+        `Berhasil mengimpor "${res.playlistTitle}": ${res.tracks.length} lagu ditambahkan ke Rak & Mixtape.`
+      );
+    } catch (err) {
+      setPlaylistStatusMsg(err instanceof Error ? err.message : 'Gagal mengimpor playlist.');
+    } finally {
+      setPlaylistImporting(false);
+    }
+  };
+
+  const patchTrackEverywhere = (trackId: string, updater: (t: Track) => Track) => {
+    setYoutubeRack((prev) => prev.map((t) => (t.id === trackId ? updater(t) : t)));
+    setPcFolderTracks((prev) => prev.map((t) => (t.id === trackId ? updater(t) : t)));
+    setLocalTracks((prev) => prev.map((t) => (t.id === trackId ? updater(t) : t)));
+    if (externalTrack && externalTrack.id === trackId) {
+      setExternalTrack((prev) => (prev ? updater(prev) : prev));
+    }
+  };
+
+  const handleChangeTrackSkin = (trackId: string, skin: CassetteSkinId) => {
+    patchTrackEverywhere(trackId, (t) => ({
+      ...t,
+      cassetteSkin: skin,
+      customSkinId: undefined,
+      customSkinImage: undefined,
+    }));
+  };
+
+  const handleApplyCustomSkinToTrack = (trackId: string, skin: CustomCassetteSkin) => {
+    patchTrackEverywhere(trackId, (t) => ({
+      ...t,
+      customSkinId: skin.id,
+      customSkinImage: skin.imageDataUrl,
+    }));
+  };
+
+  const handleUploadCustomSkinFile = async (file: File) => {
+    const dataUrl = await readFileAsDataUrl(file);
+    const created: CustomCassetteSkin = {
+      id: `cskin-${Date.now()}`,
+      name: file.name.replace(/\.[^/.]+$/, ''),
+      imageDataUrl: dataUrl,
+      createdAt: Date.now(),
+    };
+    setCustomSkins((prev) => [created, ...prev]);
+    if (currentTrack) {
+      handleApplyCustomSkinToTrack(currentTrack.id, created);
+    }
+  };
+
+  const handleDeleteTrack = async (trackId: string) => {
+    const localTarget = localTracks.find((t) => t.id === trackId);
+    if (localTarget?.localFileKey) {
+      await deleteAudioBlob(localTarget.localFileKey).catch(() => undefined);
+    }
+    const nextLocal = localTracks.filter((t) => t.id !== trackId);
+    const nextYt = youtubeRack.filter((t) => t.id !== trackId);
+    setLocalTracks(nextLocal);
+    setYoutubeRack(nextYt);
+
+    if (currentTrackId === trackId) {
+      const fallback = nextYt[0] ?? pcFolderTracks[0] ?? nextLocal[0] ?? null;
+      await loadAndPlayTrack(fallback, false);
+    }
+  };
+
+  const handleSearchYoutube = async (query: string) => {
+    const clean = query.trim();
+    if (!clean) return;
+    searchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    searchAbortRef.current = ctrl;
+
+    setSearchState({ status: 'loading', query: clean, items: [] });
+    try {
+      const items = await searchCatalogTracks(clean, ctrl.signal);
+      setSearchState({
+        status: items.length > 0 ? 'success' : 'empty',
+        query: clean,
+        items,
+      });
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') return;
+      setSearchState({
+        status: 'error',
+        query: clean,
+        items: [],
+        errorMessage: err instanceof Error ? err.message : 'Koneksi gagal.',
+      });
+    }
+  };
+
+  const updateTrackLyrics = (trackId: string, rawInput: string) => {
+    const parsed = parseLrc(rawInput);
+    const nextLyrics = parsed.length > 0 ? parsed : plainTextToLyrics(rawInput);
+    saveTrackLyrics(trackId, parsed.length > 0 ? rawInput : serializeLrc(nextLyrics));
+    patchTrackEverywhere(trackId, (t) => ({ ...t, lyrics: nextLyrics }));
+    setLyricsStatusMessage(`Tersimpan ${nextLyrics.length} baris lirik.`);
+  };
+
+  // Auto-fetch synchronized lyrics immediately whenever a track without lyrics is selected
+  useEffect(() => {
+    const track = currentTrack;
+    if (!track || track.lyrics.length > 0) return;
+    if (autoFetchedIdsRef.current.has(track.id)) return;
+    autoFetchedIdsRef.current.add(track.id);
+
+    lyricsAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    lyricsAbortRef.current = ctrl;
+
+    setLyricsLoading(true);
+    setLyricsStatusMessage(`Menarik lirik sinkron "${track.title}" secara otomatis...`);
+
+    void fetchSyncedLyrics(track.artist, track.title, ctrl.signal)
+      .then((res) => {
+        if (ctrl.signal.aborted) return;
+        if (!res) {
+          setLyricsStatusMessage(
+            `Lirik "${track.title}" belum tersedia di LRCLIB. Anda bisa impor .lrc manual.`
+          );
+          return;
+        }
+        updateTrackLyrics(track.id, res.raw);
+        setLyricsStatusMessage(
+          res.synced
+            ? `Lirik sinkron otomatis dimuat (${res.lines.length} baris).`
+            : `Lirik teks biasa dimuat (${res.lines.length} baris). Gunakan Stamp Waktu bila perlu.`
+        );
+      })
+      .catch((err) => {
+        if ((err as Error).name === 'AbortError') return;
+        setLyricsStatusMessage('Lirik otomatis belum dapat dijangkau saat ini.');
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) {
+          setLyricsLoading(false);
+        }
+      });
+
+    return () => ctrl.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTrack?.id]);
+
+  const handleFetchLyrics = async () => {
+    if (!currentTrack) return;
+    setLyricsLoading(true);
+    setLyricsStatusMessage(null);
+    try {
+      const res = await fetchSyncedLyrics(currentTrack.artist, currentTrack.title);
+      if (!res) {
+        setLyricsStatusMessage(
+          'Lirik tidak ditemukan di LRCLIB. Anda bisa impor file .lrc atau mengetik manual.'
+        );
+        return;
+      }
+      updateTrackLyrics(currentTrack.id, res.raw);
+      setLyricsStatusMessage(
+        res.synced
+          ? `Lirik sinkron dimuat dari LRCLIB (${res.lines.length} baris).`
+          : `Lirik teks biasa dimuat dari LRCLIB (${res.lines.length} baris).`
+      );
+    } catch {
+      setLyricsStatusMessage('Tidak dapat menjangkau LRCLIB saat ini.');
+    } finally {
+      setLyricsLoading(false);
+    }
+  };
+
+  const handleStampLyricLine = (index: number) => {
+    if (!currentTrack) return;
+    const stamped = currentTrack.lyrics.map((line, i) =>
+      i === index ? { ...line, timeMs: Math.round(currentTimeSec * 1000) } : line
+    );
+    const sorted = [...stamped].sort((a, b) => a.timeMs - b.timeMs);
+    updateTrackLyrics(currentTrack.id, serializeLrc(sorted));
+  };
+
+  const activeLyricIdx = findActiveLyricIndex(currentTrack?.lyrics ?? [], currentTimeSec);
+  const currentLyric =
+    activeLyricIdx >= 0
+      ? currentTrack?.lyrics[activeLyricIdx]?.text
+      : currentTrack?.lyrics[0]?.text;
+  const prevLyric = activeLyricIdx > 0 ? currentTrack?.lyrics[activeLyricIdx - 1]?.text : '';
+  const nextLyric =
+    activeLyricIdx >= 0 && currentTrack?.lyrics[activeLyricIdx + 1]
+      ? currentTrack.lyrics[activeLyricIdx + 1].text
+      : '';
+  const progressRatio = durationSec > 0 ? currentTimeSec / durationSec : 0.2;
+
+  return (
+    <div
+      className={`app-shell ${isDragging ? 'drag-active' : ''} ${
+        forceLandscapeMobile ? 'force-landscape' : ''
+      }`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={() => setIsDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragging(false);
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          void handleImportFiles(e.dataTransfer.files);
+        }
+      }}
+    >
+      {showBoot && <BootSequence onDone={() => setShowBoot(false)} />}
+
+      <header className="topbar">
+        <div className="brand">
+          <AlunMark size={28} />
+          <div className="brand-copy">
+            <h1 className="brand-title">ALUN</h1>
+            <span className="status-inline mono">
+              <span className={`status-dot ${isPlaying ? 'accent' : ''}`} aria-hidden="true" />
+              <span>
+                {currentTrack
+                  ? currentTrack.source === 'youtube'
+                    ? t.topbar.online
+                    : t.topbar.offlinePc
+                  : t.topbar.readyLoad}
+              </span>
+            </span>
+          </div>
+        </div>
+
+        <div className="topbar-actions">
+          <button
+            type="button"
+            className={`btn ${wrappedSummary.isDecember26 ? 'btn-accent' : ''}`}
+            onClick={() => setWrappedOpen(true)}
+            title={t.topbar.rewindTitle}
+          >
+            <span>{t.topbar.rewind}</span>
+          </button>
+
+          {roomState && (
+            <button
+              type="button"
+              className="status-chip mono"
+              onClick={() => openDrawerTab('settings')}
+              aria-label={`Room ${roomState.code} (${roomState.listeners})`}
+            >
+              <span className="status-dot accent" aria-hidden="true" />
+              <span>{roomState.code}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="btn btn-accent"
+            onClick={() => {
+              openDrawerTab('search');
+              window.setTimeout(() => document.getElementById('catalog-search')?.focus(), 40);
+            }}
+          >
+            <SearchIcon size={15} />
+            <span>{t.topbar.searchBtn}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn"
+            aria-label={t.topbar.settingsAria}
+            onClick={() => openDrawerTab('settings')}
+          >
+            <span>{t.topbar.settingsBtn}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn"
+            aria-label={t.topbar.fullscreenBtn}
+            onClick={() => void enterLandscapeFullscreen()}
+          >
+            <span>{t.topbar.fullscreenBtn}</span>
+          </button>
+
+          <div className="lang-switch" role="group" aria-label={t.topbar.languageToggleAria}>
+            <button
+              type="button"
+              className={`lang-btn ${locale === 'id' ? 'is-active' : ''}`}
+              aria-pressed={locale === 'id'}
+              onClick={() => setLocale('id')}
+              title="Bahasa Indonesia"
+            >
+              ID
+            </button>
+            <button
+              type="button"
+              className={`lang-btn ${locale === 'en' ? 'is-active' : ''}`}
+              aria-pressed={locale === 'en'}
+              onClick={() => setLocale('en')}
+              title="English"
+            >
+              EN
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className="btn"
+            aria-label={
+              theme === 'dark' ? t.topbar.switchToLight : t.topbar.switchToDark
+            }
+            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+          >
+            {theme === 'dark' ? <ThemeSunIcon size={15} /> : <ThemeMoonIcon size={15} />}
+            <span>{theme === 'dark' ? t.topbar.themeSilver : t.topbar.themeDark}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* LANDSCAPE WALKMAN PLAYER STAGE */}
+      <main className="landscape-stage" aria-label="ALUN Walkman 3D Deck">
+        {errorBanner && (
+          <div className="notice-bar error" role="alert">
+            <span>{errorBanner}</span>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ minHeight: 30, padding: '0 8px' }}
+              onClick={() => setErrorBanner(null)}
+            >
+              {t.common.close}
+            </button>
+          </div>
+        )}
+
+        <div className="walkman-landscape-unit">
+          {/* LEFT SIDE: Clean Editorial Info & Controls */}
+          <section className="walkman-left-col" aria-label={t.stage.playBtn}>
+            <div className="walkman-track-head">
+              {currentTrack?.coverUrl && (
+                <img
+                  src={currentTrack.coverUrl}
+                  alt={currentTrack.title}
+                  className="mini-sleeve"
+                  width={52}
+                  height={52}
+                />
+              )}
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <span className="mono source-pill">
+                  {currentTrack
+                    ? `${currentTrack.sideLabel ?? 'SIDE A'} · ${
+                        isPlaying ? t.stage.playing : t.stage.paused
+                      }`
+                    : t.stage.emptyRackBadge}
+                </span>
+                <h2 className="landscape-title">
+                  {currentTrack ? currentTrack.title : t.stage.emptyTitle}
+                </h2>
+                <p className="landscape-artist">
+                  {currentTrack ? currentTrack.artist : t.stage.emptyArtist}
+                </p>
+              </div>
+            </div>
+
+            <div className="landscape-progress">
+              <label htmlFor="seek-bar" className="sr-only">
+                {t.stage.seekAria}
+              </label>
+              <input
+                id="seek-bar"
+                type="range"
+                min={0}
+                max={Math.max(1, durationSec)}
+                step={0.1}
+                disabled={!currentTrack}
+                value={Math.min(currentTimeSec, durationSec)}
+                className="range-input"
+                onChange={(e) => handleSeek(Number(e.target.value))}
+              />
+              <div className="lcd-time mono">
+                <span>{formatTime(currentTimeSec)}</span>
+                <span>{formatTime(durationSec)}</span>
+              </div>
+            </div>
+
+            <div className="transport-row">
+              <div className="landscape-buttons" role="group" aria-label="Walkman Transport">
+                <button
+                  type="button"
+                  className="round-btn"
+                  aria-label={t.stage.prevBtn}
+                  disabled={library.length === 0}
+                  onClick={() => handleTrackStep(-1)}
+                >
+                  <PrevIcon size={15} />
+                </button>
+                <button
+                  type="button"
+                  className={`round-btn primary ${isPlaying ? 'is-pressed' : ''}`}
+                  aria-label={isPlaying ? t.stage.pauseBtn : t.stage.playBtn}
+                  onClick={() => void togglePlay()}
+                >
+                  {isPlaying ? <PauseIcon size={18} /> : <PlayIcon size={18} />}
+                </button>
+                <button
+                  type="button"
+                  className="round-btn"
+                  aria-label={t.stage.nextBtn}
+                  disabled={library.length === 0}
+                  onClick={() => handleTrackStep(1)}
+                >
+                  <NextIcon size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="round-btn"
+                  aria-label={t.stage.stopBtn}
+                  disabled={!currentTrack}
+                  onClick={handleStop}
+                >
+                  <span className="stop-square" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="walkman-sub-controls">
+                <button
+                  type="button"
+                  className={`btn btn-icon ${shuffle ? 'btn-active' : ''}`}
+                  style={{ minWidth: 36, minHeight: 36 }}
+                  aria-label={t.stage.shuffleBtn}
+                  aria-pressed={shuffle}
+                  onClick={() => setShuffle((prev) => !prev)}
+                >
+                  <ShuffleIcon size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-icon ${repeat !== 'off' ? 'btn-active' : ''}`}
+                  style={{ minWidth: 36, minHeight: 36 }}
+                  aria-label={`${t.stage.repeatBtn}: ${repeat}`}
+                  onClick={() =>
+                    setRepeat((prev) => (prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off'))
+                  }
+                >
+                  <RepeatIcon size={14} one={repeat === 'one'} />
+                </button>
+                <div className="walkman-vol">
+                  <button
+                    type="button"
+                    className="btn btn-icon"
+                    style={{ minWidth: 36, minHeight: 36 }}
+                    aria-label={muted ? t.stage.unmuteBtn : t.stage.muteBtn}
+                    onClick={() => setMuted((prev) => !prev)}
+                  >
+                    <VolumeIcon size={15} muted={muted || volume === 0} />
+                  </button>
+                  <label htmlFor="volume-bar" className="sr-only">
+                    {t.stage.volumeAria}
+                  </label>
+                  <input
+                    id="volume-bar"
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={muted ? 0 : volume}
+                    className="range-input"
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setVolume(next);
+                      if (next > 0 && muted) setMuted(false);
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <VisualizerDeck engineRef={engineRef} isPlaying={isPlaying} track={currentTrack} />
+
+            <div className="left-bottom-dock">
+              <button
+                type="button"
+                className="btn btn-accent"
+                onClick={() => openDrawerTab('rack')}
+              >
+                {t.stage.rackBtn} ({library.length})
+              </button>
+              <button type="button" className="btn" onClick={() => openDrawerTab('mixtape')}>
+                {t.stage.mixtapeBtn}
+              </button>
+              <button type="button" className="btn" onClick={() => openDrawerTab('lyrics')}>
+                {t.stage.lyricsBtn}
+              </button>
+              <button type="button" className="btn" onClick={() => openDrawerTab('dsp')}>
+                {t.stage.dspBtn}
+              </button>
+            </div>
+          </section>
+
+          {/* CENTER-RIGHT: 3D WALKMAN CASSETTE DECK & STAGE LYRICS */}
+          <section className="walkman-door-landscape" aria-label={t.walkman3d.aria}>
+            <div className="walkman-badge-row">
+              <span className="walkman-wordmark">ALUN · WALK-MAN</span>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className={`chip-btn ${stageLyricsOpen ? 'active' : ''}`}
+                  onClick={() => setStageLyricsOpen((v) => !v)}
+                  disabled={!currentTrack}
+                >
+                  {stageLyricsOpen ? t.stage.stageLyricsHide : t.stage.stageLyricsShow}
+                </button>
+                <div className="segmented-toggle" role="group" aria-label="Deck View">
+                  <button
+                    type="button"
+                    className={`chip-btn ${walkmanView === '3d' ? 'active' : ''}`}
+                    onClick={() => setWalkmanView('3d')}
+                  >
+                    {t.stage.deck3d}
+                  </button>
+                  <button
+                    type="button"
+                    className={`chip-btn ${walkmanView === '2d' ? 'active' : ''}`}
+                    onClick={() => setWalkmanView('2d')}
+                  >
+                    {t.stage.deck2d}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {stageLyricsOpen && currentTrack ? (
+              <div className="stage-lyrics-card" role="region" aria-label={t.stage.lyricsLabel}>
+                <p className="stage-lyric-dim">{prevLyric || '...'}</p>
+                <p className="stage-lyric-now">
+                  {currentLyric ||
+                    (lyricsLoading
+                      ? t.stage.lyricsFetching
+                      : lyricsStatusMessage || t.stage.lyricsUnavailable)}
+                </p>
+                <p className="stage-lyric-dim">{nextLyric || '...'}</p>
+              </div>
+            ) : walkmanView === '3d' ? (
+              <ThreeWalkmanStage
+                track={currentTrack}
+                trackIndex={currentTrackIdx}
+                isPlaying={isPlaying}
+                progress={progressRatio}
+                theme={theme}
+                doorEjecting={doorEjecting}
+                hasTracks={library.length > 0}
+                onTogglePlay={() => {
+                  engineRef.current?.playSwitchClick(isPlaying ? 'release' : 'press');
+                  void togglePlay();
+                }}
+                onStop={() => {
+                  engineRef.current?.playSwitchClick('release');
+                  handleStop();
+                }}
+                onPrevTrack={() => {
+                  engineRef.current?.playSwitchClick('press');
+                  handleTrackStep(-1);
+                }}
+                onNextTrack={() => {
+                  engineRef.current?.playSwitchClick('press');
+                  handleTrackStep(1);
+                }}
+                onInspect3D={() => {
+                  engineRef.current?.playSwitchClick('eject');
+                  setInspectorOpen(true);
+                }}
+              />
+            ) : (
+              <div className="walkman-window-large">
+                <CassetteShellSvg
+                  track={currentTrack}
+                  index={currentTrackIdx}
+                  isPlaying={isPlaying}
+                  progress={progressRatio}
+                />
+              </div>
+            )}
+
+            <div className="landscape-lyric-strip">
+              <span className="mono" style={{ fontSize: '0.68rem', color: '#a9b2bf', flexShrink: 0 }}>
+                {currentTrack?.lyrics.length ? t.stage.lyricsLabel : t.stage.infoLabel}
+              </span>
+              <p className="landscape-lyric-text">
+                {currentLyric ??
+                  (currentTrack
+                    ? lyricsLoading
+                      ? t.stage.lyricsFetching
+                      : t.stage.stageHint
+                    : t.stage.stageEmptyHint)}
+              </p>
+            </div>
+          </section>
+
+          {/* FAR RIGHT EDGE: COLORFUL SPINE STRIP */}
+          <nav className="edge-spine-strip" aria-label={t.rackPanel.heading}>
+            {library.slice(0, 6).map((track, idx) => {
+              const skin = getCassetteSkin(track.cassetteSkin, idx);
+              const isActive = track.id === currentTrack?.id;
+              return (
+                <button
+                  key={track.id}
+                  type="button"
+                  className={`edge-spine-tab ${isActive ? 'is-active' : ''}`}
+                  style={{
+                    background: skin.spineBg,
+                    color: skin.spineInk,
+                    borderColor: isActive ? 'var(--accent)' : skin.shellEdge,
+                  }}
+                  title={`${track.title} (${track.artist})`}
+                  aria-label={`${t.stage.playBtn} ${track.title}`}
+                  onClick={() => void loadAndPlayTrack(track, true)}
+                >
+                  <span className="edge-spine-num mono">
+                    {String(idx + 1).padStart(2, '0')}
+                  </span>
+                  <span className="edge-spine-name">{track.title}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              className="edge-spine-more mono"
+              aria-label={library.length === 0 ? t.topbar.searchBtn : t.stage.rackBtn}
+              onClick={() => openDrawerTab(library.length === 0 ? 'search' : 'rack')}
+            >
+              {library.length === 0 ? t.stage.moreSearch : t.stage.moreRack}
+            </button>
+          </nav>
+        </div>
+      </main>
+
+      <RightPanel
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        activeTab={activeTab}
+        rackView={rackView}
+        onRackViewChange={setRackView}
+        theme={theme}
+        onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+        library={library}
+        currentTrack={currentTrack}
+        isPlaying={isPlaying}
+        currentTimeSec={currentTimeSec}
+        searchState={searchState}
+        effects={effects}
+        ambientMix={ambientMix}
+        mixtapes={mixtapes}
+        customSkins={customSkins}
+        favoriteArtists={favoriteArtists}
+        detectedArtists={detectedArtists}
+        stageLyricsOpen={stageLyricsOpen}
+        downloadingId={downloadingId}
+        downloadStatusMsg={downloadStatusMsg}
+        playlistImporting={playlistImporting}
+        playlistStatusMsg={playlistStatusMsg}
+        downloadFolderPath={downloadFolderPath}
+        sleepRemainingSec={sleepRemainingSec}
+        roomState={roomState}
+        syncMode={syncMode}
+        lyricsLoading={lyricsLoading}
+        lyricsStatusMessage={lyricsStatusMessage}
+        isDesktopApp={isDesktopApp}
+        onSelectTrack={(track) => {
+          fallbackOriginRef.current = null;
+          fallbackQueueRef.current = [];
+          void loadAndPlayTrack(track, true);
+        }}
+        onSaveYoutubeToRack={handleSaveYoutubeToRack}
+        onDownloadTrack={(track, fmt) => void handleDownloadTrack(track, fmt)}
+        onSyncPcLibrary={() => void syncPcLibrary()}
+        onOpenPcFolder={() => void openPcDownloadFolder()}
+        onImportPlaylist={(p) => void handleImportPlaylist(p)}
+        onChangeTrackSkin={handleChangeTrackSkin}
+        onApplyCustomSkinToTrack={handleApplyCustomSkinToTrack}
+        onUploadCustomSkinFile={handleUploadCustomSkinFile}
+        onInspectTrack3D={(track) => {
+          void loadAndPlayTrack(track, false);
+          setInspectorOpen(true);
+        }}
+        onDeleteTrack={(id) => void handleDeleteTrack(id)}
+        onImportFiles={(files) => void handleImportFiles(files)}
+        onSearchYoutube={(q) => void handleSearchYoutube(q)}
+        onClearSearch={() => setSearchState({ status: 'idle', query: '', items: [] })}
+        onSeek={handleSeek}
+        onFetchLyrics={() => void handleFetchLyrics()}
+        onSaveLyricsText={(raw) => {
+          if (currentTrack) updateTrackLyrics(currentTrack.id, raw);
+        }}
+        onStampLyricLine={handleStampLyricLine}
+        onToggleStageLyrics={() => setStageLyricsOpen((v) => !v)}
+        onUpdateEffects={setEffects}
+        onUpdateAmbientMix={setAmbientMix}
+        onSetSleepTimer={(mins) => setSleepRemainingSec(mins === null ? null : mins * 60)}
+        onCreateMixtape={(m) => setMixtapes((prev) => [m, ...prev])}
+        onUpdateMixtape={(m) =>
+          setMixtapes((prev) => prev.map((x) => (x.id === m.id ? m : x)))
+        }
+        onDeleteMixtape={(id) => setMixtapes((prev) => prev.filter((x) => x.id !== id))}
+        onCreateRoom={() => {
+          if (!currentTrack) return;
+          const code = generateRoomCode();
+          syncRef.current?.join(code, {
+            trackId: currentTrack.id,
+            trackTitle: currentTrack.title,
+            trackArtist: currentTrack.artist,
+            isPlaying,
+            positionSec: currentTimeSec,
+            updatedAt: Date.now(),
+            lastEvent: `Ruang ${code} dibuat`,
+          });
+        }}
+        onJoinRoom={(code) => {
+          syncRef.current?.join(code, {
+            trackId: currentTrack?.id ?? '',
+            trackTitle: currentTrack?.title ?? 'Belum ada lagu',
+            trackArtist: currentTrack?.artist ?? 'ALUN',
+            isPlaying,
+            positionSec: currentTimeSec,
+            updatedAt: Date.now(),
+            lastEvent: `Bergabung ke ruang ${code.toUpperCase()}`,
+          });
+        }}
+        onLeaveRoom={() => {
+          syncRef.current?.leave();
+          setRoomState(null);
+        }}
+        onToggleMiniDesklet={() => window.alunDesktop?.toggleMiniDesklet()}
+        onReplayBootIntro={() => {
+          setDrawerOpen(false);
+          setShowBoot(true);
+        }}
+        onOpenWrapped={() => {
+          setDrawerOpen(false);
+          setWrappedOpen(true);
+        }}
+        onAddFavoriteArtist={(artist) =>
+          setFavoriteArtists((prev) => (prev.includes(artist) ? prev : [artist, ...prev]))
+        }
+        onRemoveFavoriteArtist={(artist) =>
+          setFavoriteArtists((prev) => prev.filter((a) => a !== artist))
+        }
+        onExportJsonBackup={handleExportJsonBackup}
+        onImportJsonBackup={handleImportJsonBackup}
+      />
+
+      <ThreeCassetteInspectorModal
+        open={inspectorOpen}
+        track={currentTrack}
+        trackIndex={currentTrackIdx}
+        isPlaying={isPlaying}
+        progress={progressRatio}
+        customSkins={customSkins}
+        onClose={() => setInspectorOpen(false)}
+        onChangeTrackSkin={handleChangeTrackSkin}
+        onApplyCustomSkinToTrack={handleApplyCustomSkinToTrack}
+        onUploadCustomSkinFile={handleUploadCustomSkinFile}
+      />
+
+      <WrappedModal
+        open={wrappedOpen}
+        summary={wrappedSummary}
+        onClose={() => setWrappedOpen(false)}
+        onResetHistory={() => {
+          setListeningHistory([]);
+          saveListeningHistory([]);
+        }}
+      />
+    </div>
+  );
+}
+
+export default App;

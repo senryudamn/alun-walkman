@@ -1,0 +1,286 @@
+const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, nativeImage, session, shell } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const net = require('node:net');
+const { spawn } = require('node:child_process');
+
+let mainWindow = null;
+let tray = null;
+let backendProc = null;
+let isMiniDesklet = false;
+let savedBounds = { width: 1280, height: 800 };
+let currentLocale = 'id';
+
+// Optional Discord Rich Presence via Windows local IPC pipe (no native addon required)
+let discordPipe = null;
+let discordHandshakeDone = false;
+const DISCORD_CLIENT_ID = process.env.ALUN_DISCORD_CLIENT_ID || '1315000000000000000';
+
+function sendDiscordFrame(op, data) {
+  if (!discordPipe || discordPipe.destroyed) return;
+  const payload = Buffer.from(JSON.stringify(data), 'utf8');
+  const header = Buffer.alloc(8);
+  header.writeInt32LE(op, 0);
+  header.writeInt32LE(payload.length, 4);
+  discordPipe.write(Buffer.concat([header, payload]));
+}
+
+function tryConnectDiscord() {
+  if (discordPipe && !discordPipe.destroyed) return;
+  try {
+    const sock = net.connect('\\\\.\\pipe\\discord-ipc-0');
+    sock.on('connect', () => {
+      discordPipe = sock;
+      sendDiscordFrame(0, { v: 1, client_id: DISCORD_CLIENT_ID });
+      discordHandshakeDone = true;
+    });
+    sock.on('error', () => {
+      discordHandshakeDone = false;
+      discordPipe = null;
+      sock.destroy();
+    });
+    sock.on('close', () => {
+      discordHandshakeDone = false;
+      discordPipe = null;
+    });
+  } catch {
+    // Discord client not running; stay silent
+  }
+}
+
+function updateDiscordActivity(trackState) {
+  if (!discordHandshakeDone || !discordPipe || discordPipe.destroyed) return;
+  try {
+    sendDiscordFrame(1, {
+      cmd: 'SET_ACTIVITY',
+      args: {
+        pid: process.pid,
+        activity: {
+          details: trackState.title || 'ALUN Walkman 3D',
+          state: trackState.artist
+            ? `${trackState.artist} (${trackState.isPlaying ? 'Memutar' : 'Jeda'})`
+            : 'Dek Kaset Siap',
+          assets: {
+            large_text: 'ALUN Walkman & Mixtape 3D',
+          },
+        },
+      },
+      nonce: String(Date.now()),
+    });
+  } catch {
+    // Ignore pipe errors
+  }
+}
+
+function isPortAlive(port) {
+  return new Promise((resolve) => {
+    const req = http.get(`http://127.0.0.1:${port}/health`, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.on('error', () => resolve(false));
+    req.setTimeout(800, () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+async function ensureBackendServer() {
+  const alreadyUp = await isPortAlive(8787);
+  if (alreadyUp) return;
+
+  const unpackedEntry = app.isPackaged
+    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'server', 'sync-server.mjs')
+    : '';
+  const serverEntry =
+    unpackedEntry && fs.existsSync(unpackedEntry)
+      ? unpackedEntry
+      : path.join(__dirname, '..', 'server', 'sync-server.mjs');
+  backendProc = spawn(process.execPath, [serverEntry], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HOST: '127.0.0.1', PORT: '8787' },
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+
+  for (let i = 0; i < 20; i += 1) {
+    if (await isPortAlive(8787)) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+function resolveAppIcon() {
+  const pngCandidates = [
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(__dirname, '..', 'public', 'icon-512.png'),
+  ];
+  for (const p of pngCandidates) {
+    if (fs.existsSync(p)) {
+      const img = nativeImage.createFromPath(p);
+      if (!img.isEmpty()) return img;
+    }
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+    <rect x="1.5" y="1.5" width="29" height="29" rx="7" fill="#181B20" stroke="#484F5D" stroke-width="1.5"/>
+    <circle cx="25.5" cy="6.5" r="1.4" fill="#D86A3B"/>
+    <path d="M10.8 21.2 L15 10.6 Q16 8.4 17 10.6 L21.2 21.2" stroke="#F2EFE9" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <path d="M7 16.4 H12 C14.2 16.4 14.6 13.8 16 13.8 C17.4 13.8 17.8 16.4 20 16.4 H25" stroke="#D86A3B" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+    <circle cx="10.8" cy="21.2" r="2.6" fill="#181B20" stroke="#F2EFE9" stroke-width="1.2"/>
+    <circle cx="21.2" cy="21.2" r="2.6" fill="#181B20" stroke="#F2EFE9" stroke-width="1.2"/>
+  </svg>`;
+  return nativeImage.createFromDataURL(
+    `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`
+  );
+}
+
+function buildLocalizedTrayMenu() {
+  const isEn = currentLocale === 'en';
+  return Menu.buildFromTemplate([
+    {
+      label: isEn ? 'Show ALUN' : 'Tampilkan ALUN',
+      click: () => {
+        mainWindow?.show();
+        mainWindow?.focus();
+      },
+    },
+    {
+      label: isEn ? 'Play / Pause' : 'Putar / Jeda',
+      click: () => mainWindow?.webContents.send('alun:media-key', 'play-pause'),
+    },
+    {
+      label: isEn ? 'Next Track' : 'Lagu Berikutnya',
+      click: () => mainWindow?.webContents.send('alun:media-key', 'next'),
+    },
+    {
+      label: isEn ? 'Previous Track' : 'Lagu Sebelumnya',
+      click: () => mainWindow?.webContents.send('alun:media-key', 'prev'),
+    },
+    { type: 'separator' },
+    {
+      label: isEn ? 'Toggle Mini Desklet' : 'Mode Mini Desklet',
+      click: () => toggleMiniDeskletMode(),
+    },
+    {
+      label: isEn ? 'Quit ALUN' : 'Keluar ALUN',
+      click: () => app.quit(),
+    },
+  ]);
+}
+
+function toggleMiniDeskletMode() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!isMiniDesklet) {
+    const b = mainWindow.getBounds();
+    savedBounds = { width: b.width, height: b.height };
+    mainWindow.setAlwaysOnTop(true, 'floating');
+    mainWindow.setSize(520, 320, true);
+    isMiniDesklet = true;
+  } else {
+    mainWindow.setAlwaysOnTop(false);
+    mainWindow.setSize(savedBounds.width || 1280, savedBounds.height || 800, true);
+    isMiniDesklet = false;
+  }
+}
+
+async function createMainWindow() {
+  await ensureBackendServer();
+
+  const appIcon = resolveAppIcon();
+
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    minWidth: 500,
+    minHeight: 300,
+    title: 'ALUN: Walkman & Mixtape 3D',
+    icon: appIcon,
+    backgroundColor: '#141619',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  const devUrl = process.env.ALUN_DEV_URL;
+  if (devUrl) {
+    await mainWindow.loadURL(devUrl);
+  } else {
+    const distHtml = path.join(__dirname, '..', 'dist', 'index.html');
+    await mainWindow.loadFile(distHtml);
+  }
+
+  tray = new Tray(appIcon.resize({ width: 24, height: 24 }));
+  tray.setToolTip('ALUN Walkman & Mixtape 3D');
+  tray.setContextMenu(buildLocalizedTrayMenu());
+  tray.on('double-click', () => mainWindow?.show());
+
+  globalShortcut.register('MediaPlayPause', () => {
+    mainWindow?.webContents.send('alun:media-key', 'play-pause');
+  });
+  globalShortcut.register('MediaNextTrack', () => {
+    mainWindow?.webContents.send('alun:media-key', 'next');
+  });
+  globalShortcut.register('MediaPreviousTrack', () => {
+    mainWindow?.webContents.send('alun:media-key', 'prev');
+  });
+
+  tryConnectDiscord();
+}
+
+ipcMain.on('alun:toggle-mini', () => {
+  toggleMiniDeskletMode();
+});
+
+ipcMain.on('alun:set-locale', (_evt, locale) => {
+  if (locale === 'en' || locale === 'id') {
+    currentLocale = locale;
+    if (tray) {
+      tray.setContextMenu(buildLocalizedTrayMenu());
+    }
+  }
+});
+
+ipcMain.on('alun:update-presence', (_evt, payload) => {
+  if (tray && payload?.title) {
+    tray.setToolTip(`ALUN: ${payload.title} - ${payload.artist || ''}`);
+  }
+  updateDiscordActivity(payload || {});
+});
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(() => void createMainWindow());
+}
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+  if (backendProc && !backendProc.killed) {
+    backendProc.kill();
+  }
+  if (discordPipe && !discordPipe.destroyed) {
+    discordPipe.destroy();
+  }
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

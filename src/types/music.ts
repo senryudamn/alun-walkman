@@ -1,0 +1,139 @@
+export type TrackSource = 'tape' | 'local' | 'youtube';
+
+export type CassetteSkinId =
+  | 'walkman-a60'
+  | 'bubblegum'
+  | 'cherry-bomb'
+  | 'midnight-navy'
+  | 'kraft-paper'
+  | 'sky-mint'
+  | 'mustard-tape'
+  | 'craftsman-red';
+
+export type RackViewMode = 'spine' | 'grid' | '3d';
+
+export interface LyricLine {
+  timeMs: number;
+  text: string;
+}
+
+export interface SynthRecipe {
+  bpm: number;
+  keyNotes: number[];
+  bassNotes: number[];
+  waveform: OscillatorType;
+  filterCutoff: number;
+  reverbMix: number;
+  moodColor: string;
+  accentColor: string;
+  pattern: 'ambient' | 'pulse' | 'waltz' | 'nocturne';
+}
+
+export interface Track {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  year?: number;
+  durationSec: number;
+  source: TrackSource;
+  youtubeId?: string;
+  cassetteSkin?: CassetteSkinId;
+  customSkinId?: string;
+  customSkinImage?: string;
+  sideLabel?: string;
+  isOfficial?: boolean;
+  coverUrl?: string;
+  streamUrl?: string;
+  localFileKey?: string;
+  downloadedFileName?: string;
+  downloadedFilePath?: string;
+  mimeType?: string;
+  fileSizeBytes?: number;
+  sampleRate?: number;
+  palette: {
+    base: string;
+    mid: string;
+    accent: string;
+  };
+  lyrics: LyricLine[];
+  synth?: SynthRecipe;
+  note?: string;
+}
+
+export interface EqPreset {
+  id: string;
+  name: string;
+  bands: number[];
+}
+
+export interface AudioEffects {
+  eqBands: number[];
+  vinylWarmth: number;
+  vinylCrackle: number;
+  stereoWidth: number;
+  playbackRate: number;
+  crossfadeSec: number;
+  normalize: boolean;
+}
+
+export type PanelTab = 'search' | 'rack' | 'mixtape' | 'lyrics' | 'dsp' | 'settings';
+export type ThemeMode = 'dark' | 'light';
+export type RepeatMode = 'off' | 'all' | 'one';
+
+export type MixtapeLength = 45 | 60 | 90;
+
+export interface MixtapeCollection {
+  id: string;
+  title: string;
+  tapeLength: MixtapeLength;
+  skinId: CassetteSkinId;
+  sideA: string[];
+  sideB: string[];
+  createdAt: number;
+}
+
+export interface AmbientMixState {
+  rain: number;
+  roomHum: number;
+  vinylCrackle: number;
+}
+
+export interface CustomCassetteSkin {
+  id: string;
+  name: string;
+  imageDataUrl: string;
+  createdAt: number;
+}
+
+export interface ListeningEvent {
+  trackId: string;
+  title: string;
+  artist: string;
+  album: string;
+  coverUrl?: string;
+  skin?: CassetteSkinId;
+  listenedSec: number;
+  plays: number;
+  lastPlayedAt: number;
+  hourCounts: Record<number, number>;
+}
+
+export interface SyncRoomState {
+  code: string;
+  trackId: string;
+  trackTitle: string;
+  trackArtist: string;
+  isPlaying: boolean;
+  positionSec: number;
+  updatedAt: number;
+  listeners: number;
+  lastEvent?: string;
+}
+
+export interface SearchResultState {
+  status: 'idle' | 'loading' | 'success' | 'empty' | 'error';
+  query: string;
+  items: Track[];
+  errorMessage?: string;
+}
