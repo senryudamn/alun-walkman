@@ -262,6 +262,17 @@ async function createMainWindow() {
     return { action: 'deny' };
   });
 
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ['*://www.youtube.com/*', '*://www.youtube-nocookie.com/*'] },
+    (details, callback) => {
+      const headers = { ...details.requestHeaders };
+      if (!headers.Referer && !headers.referer) {
+        headers.Referer = 'http://127.0.0.1:8787/';
+      }
+      callback({ requestHeaders: headers });
+    }
+  );
+
   const devUrl = process.env.ALUN_DEV_URL;
   if (devUrl) {
     await mainWindow.loadURL(devUrl);
@@ -311,6 +322,8 @@ ipcMain.on('alun:update-presence', (_evt, payload) => {
   }
   updateDiscordActivity(payload || {});
 });
+
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {

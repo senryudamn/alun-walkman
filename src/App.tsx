@@ -512,6 +512,9 @@ export function App() {
         setCurrentTimeSec(sec);
         if (dur > 0) setDurationSec(dur);
       },
+      onPlayStateChange: (playing) => {
+        setIsPlaying(playing);
+      },
       onEnded: () => {
         if (repeatRef.current === 'one') {
           engineRef.current?.seek(0);

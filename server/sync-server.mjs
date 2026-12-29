@@ -95,7 +95,7 @@ function readAppVersion() {
   } catch {
     // Fallback
   }
-  return '0.3.1';
+  return '0.3.2';
 }
 
 const APP_VERSION = readAppVersion();
@@ -1313,6 +1313,135 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (reqUrl.pathname === '/api/yt/player') {
+    const initialVideo = (reqUrl.searchParams.get('v') || '').trim();
+    const initialAuto = reqUrl.searchParams.get('autoplay') === '1' ? '1' : '0';
+    const html = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>ALUN YT Bridge</title></head>
+<body style="margin:0;background:#000;overflow:hidden;">
+<div id="player"></div>
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+  var player = null;
+  var ready = false;
+  var pollId = null;
+  var pending = {
+    videoId: ${JSON.stringify(initialVideo)},
+    autoplay: ${initialAuto} === '1',
+    volume: 85,
+    muted: false,
+    rate: 1
+  };
+  function post(ev, data) {
+    try {
+      window.parent.postMessage(Object.assign({ source: 'alun-yt-bridge', event: ev }, data || {}), '*');
+    } catch (e) {}
+  }
+  function applySettings() {
+    if (!player || !ready) return;
+    try {
+      player.setVolume(pending.volume);
+      if (pending.muted || pending.volume === 0) player.mute();
+      else player.unMute();
+      player.setPlaybackRate(pending.rate || 1);
+    } catch (e) {}
+  }
+  function startPoll() {
+    if (pollId) clearInterval(pollId);
+    pollId = setInterval(function () {
+      if (!player || !ready) return;
+      try {
+        post('time', { currentTime: player.getCurrentTime() || 0, duration: player.getDuration() || 0 });
+      } catch (e) {}
+    }, 250);
+  }
+  function stopPoll() {
+    if (pollId) { clearInterval(pollId); pollId = null; }
+  }
+  function initYt() {
+    if (!window.YT || !window.YT.Player || player) return;
+    player = new window.YT.Player('player', {
+      width: '120',
+      height: '68',
+      videoId: pending.videoId || undefined,
+      playerVars: {
+        autoplay: pending.autoplay ? 1 : 0,
+        controls: 0,
+        disablekb: 1,
+        fs: 0,
+        playsinline: 1,
+        rel: 0,
+        origin: window.location.origin
+      },
+      events: {
+        onReady: function () {
+          ready = true;
+          applySettings();
+          if (pending.videoId) {
+            if (pending.autoplay) {
+              player.loadVideoById(pending.videoId, 0);
+              player.playVideo();
+            } else {
+              player.cueVideoById(pending.videoId, 0);
+            }
+          }
+          post('ready');
+        },
+        onStateChange: function (ev) {
+          if (ev.data === 1) { applySettings(); startPoll(); }
+          else { stopPoll(); }
+          post('state', { state: ev.data });
+        },
+        onError: function (ev) {
+          stopPoll();
+          post('error', { code: ev.data });
+        }
+      }
+    });
+  }
+  window.onYouTubeIframeAPIReady = initYt;
+  if (window.YT && window.YT.Player) initYt();
+  window.addEventListener('message', function (ev) {
+    var d = ev.data || {};
+    if (d.target !== 'alun-yt-bridge') return;
+    if (d.cmd === 'load') {
+      pending.videoId = d.videoId || '';
+      pending.autoplay = Boolean(d.autoplay);
+      if (player && ready && pending.videoId) {
+        if (pending.autoplay) {
+          player.loadVideoById(pending.videoId, 0);
+          player.playVideo();
+        } else {
+          player.cueVideoById(pending.videoId, 0);
+        }
+      }
+    } else if (d.cmd === 'play') {
+      pending.autoplay = true;
+      if (player && ready) { applySettings(); player.playVideo(); }
+    } else if (d.cmd === 'pause') {
+      pending.autoplay = false;
+      if (player && ready) { stopPoll(); player.pauseVideo(); }
+    } else if (d.cmd === 'seek') {
+      if (player && ready) player.seekTo(Number(d.seconds || 0), true);
+    } else if (d.cmd === 'audio') {
+      if (typeof d.volume === 'number') pending.volume = d.volume;
+      if (typeof d.muted === 'boolean') pending.muted = d.muted;
+      if (typeof d.rate === 'number') pending.rate = d.rate;
+      applySettings();
+    }
+  });
+</script>
+</body>
+</html>`;
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(html);
+    return;
+  }
+
   if (reqUrl.pathname === '/api/yt/stream') {
     const videoId = (reqUrl.searchParams.get('id') || '').trim();
     if (!VIDEO_ID_RE.test(videoId)) {
@@ -1472,6 +1601,11 @@ server.on('upgrade', (req, socket) => {
 
   socket.on('close', leaveRoom);
   socket.on('error', leaveRoom);
+});
+
+server.on('error', (err) => {
+  console.error('ALUN server socket error:', err);
+  process.exitCode = 1;
 });
 
 server.listen(PORT, HOST, () => {

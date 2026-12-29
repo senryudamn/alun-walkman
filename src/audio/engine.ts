@@ -1,8 +1,10 @@
+import { getApiBaseUrl } from '../services/online';
 import type { AmbientMixState, AudioEffects, Track } from '../types/music';
 import { EQ_FREQUENCIES } from './tapeTracks';
 
 export interface EngineCallbacks {
   onTimeUpdate: (currentSec: number, durationSec: number) => void;
+  onPlayStateChange?: (playing: boolean) => void;
   onEnded: () => void;
   onError: (message: string) => void;
   onEmbedBlocked?: (track: Track) => void;
@@ -163,6 +165,13 @@ export class AlunAudioEngine {
     this.audioEl = new Audio();
     this.audioEl.crossOrigin = 'anonymous';
     this.audioEl.preload = 'metadata';
+
+    this.audioEl.addEventListener('playing', () => {
+      if (this.activeTrack && this.playbackMode === 'audio-element') {
+        this.isPlayingState = true;
+        this.callbacks.onPlayStateChange?.(true);
+      }
+    });
 
     this.audioEl.addEventListener('timeupdate', () => {
       if (this.activeTrack && this.playbackMode === 'audio-element') {
@@ -343,9 +352,14 @@ export class AlunAudioEngine {
       return;
     }
 
+    const base = getApiBaseUrl();
+    const useHttpBridge = Boolean(base) && window.location.protocol === 'file:';
+
     this.ytInitPromise = (async () => {
-      await loadYouTubeIframeApi();
-      if (this.disposed || !window.YT?.Player) return;
+      if (!useHttpBridge) {
+        await loadYouTubeIframeApi();
+        if (this.disposed || !window.YT?.Player) return;
+      }
 
       // Remove any stale stray YT hosts left over from strict-mode unmount
       document.querySelectorAll('[data-alun-yt-host="1"]').forEach((el) => el.remove());
@@ -368,7 +382,161 @@ export class AlunAudioEngine {
       document.body.appendChild(host);
       this.ytHostEl = host;
 
-      await new Promise<void>((resolve) => {
+      const handleYtState = (state: number) => {
+        if (this.disposed || this.activeTrack?.source !== 'youtube') return;
+        if (state === 1) {
+          this.isPlayingState = true;
+          this.callbacks.onPlayStateChange?.(true);
+          this.applyYtAudioSettings();
+          if (!useHttpBridge) this.startYtPoller();
+        } else if (state === 2) {
+          this.isPlayingState = false;
+          this.callbacks.onPlayStateChange?.(false);
+          this.stopYtPoller();
+        } else if (state === 0) {
+          this.isPlayingState = false;
+          this.callbacks.onPlayStateChange?.(false);
+          this.stopYtPoller();
+          this.callbacks.onEnded();
+        }
+      };
+
+      const handleYtError = (code: number) => {
+        if (this.disposed || this.activeTrack?.source !== 'youtube') return;
+        this.isPlayingState = false;
+        this.callbacks.onPlayStateChange?.(false);
+        this.stopYtPoller();
+        if ((code === 101 || code === 150 || code === 153) && this.callbacks.onEmbedBlocked) {
+          this.callbacks.onEmbedBlocked(this.activeTrack);
+          return;
+        }
+        this.callbacks.onError('Sumber stream lagu ini sedang tidak tersedia. Coba pilih lagu lain.');
+      };
+
+      if (useHttpBridge) {
+        await new Promise<void>((resolve, reject) => {
+          const iframe = document.createElement('iframe');
+          iframe.width = '120';
+          iframe.height = '68';
+          iframe.allow = 'autoplay; encrypted-media';
+          iframe.style.border = '0';
+          const vId = this.pendingYtLoad?.videoId ?? initialVideoId;
+          const auto = this.pendingYtLoad?.autoplay ? '1' : '0';
+          iframe.src = `${base}/api/yt/player?v=${encodeURIComponent(vId)}&autoplay=${auto}`;
+          mount.appendChild(iframe);
+
+          let settled = false;
+          let bridgeTime = 0;
+          let bridgeDur = 0;
+          const postCmd = (msg: Record<string, unknown>) => {
+            try {
+              iframe.contentWindow?.postMessage({ target: 'alun-yt-bridge', ...msg }, '*');
+            } catch {
+              // Ignore
+            }
+          };
+
+          const timeoutId = window.setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              reject(new Error('Pemutar stream HTTP bridge timeout.'));
+            }
+          }, 10000);
+
+          const onMessage = (ev: MessageEvent) => {
+            const d = ev.data as {
+              source?: string;
+              event?: string;
+              state?: number;
+              currentTime?: number;
+              duration?: number;
+              code?: number;
+            };
+            if (!d || d.source !== 'alun-yt-bridge') return;
+            if (d.event === 'ready') {
+              this.ytReady = true;
+              this.applyYtAudioSettings();
+              const pending = this.pendingYtLoad;
+              this.pendingYtLoad = null;
+              if (pending && this.activeTrack?.youtubeId === pending.videoId) {
+                postCmd({ cmd: 'load', videoId: pending.videoId, autoplay: pending.autoplay });
+              }
+              if (!settled) {
+                settled = true;
+                window.clearTimeout(timeoutId);
+                resolve();
+              }
+            } else if (d.event === 'state' && typeof d.state === 'number') {
+              handleYtState(d.state);
+            } else if (d.event === 'time') {
+              bridgeTime = Number(d.currentTime || 0);
+              bridgeDur = Number(d.duration || 0);
+              if (this.activeTrack?.source === 'youtube') {
+                this.callbacks.onTimeUpdate(
+                  bridgeTime,
+                  bridgeDur > 0 ? bridgeDur : this.activeTrack.durationSec
+                );
+              }
+            } else if (d.event === 'error') {
+              if (!settled) {
+                settled = true;
+                window.clearTimeout(timeoutId);
+                resolve();
+              }
+              handleYtError(Number(d.code || 150));
+            }
+          };
+
+          window.addEventListener('message', onMessage);
+
+          let curVol = Math.round(this.volume * 100);
+          let curMuted = this.muted;
+          let curRate = this.effects.playbackRate;
+          this.ytPlayer = {
+            loadVideoById: (id: string) => postCmd({ cmd: 'load', videoId: id, autoplay: true }),
+            cueVideoById: (id: string) => postCmd({ cmd: 'load', videoId: id, autoplay: false }),
+            playVideo: () => postCmd({ cmd: 'play' }),
+            pauseVideo: () => postCmd({ cmd: 'pause' }),
+            stopVideo: () => postCmd({ cmd: 'pause' }),
+            seekTo: (seconds: number) => postCmd({ cmd: 'seek', seconds }),
+            setVolume: (volume: number) => {
+              curVol = volume;
+              postCmd({ cmd: 'audio', volume: curVol, muted: curMuted, rate: curRate });
+            },
+            mute: () => {
+              curMuted = true;
+              postCmd({ cmd: 'audio', volume: curVol, muted: curMuted, rate: curRate });
+            },
+            unMute: () => {
+              curMuted = false;
+              postCmd({ cmd: 'audio', volume: curVol, muted: curMuted, rate: curRate });
+            },
+            setPlaybackRate: (rate: number) => {
+              curRate = rate;
+              postCmd({ cmd: 'audio', volume: curVol, muted: curMuted, rate: curRate });
+            },
+            getCurrentTime: () => bridgeTime,
+            getDuration: () => bridgeDur,
+            getPlayerState: () => (this.isPlayingState ? 1 : 2),
+            destroy: () => {
+              window.clearTimeout(timeoutId);
+              window.removeEventListener('message', onMessage);
+              iframe.remove();
+            },
+          };
+        });
+        return;
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const timeoutId = window.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            reject(new Error('YouTube IFrame API tidak merespons.'));
+          }
+        }, 10000);
+
         this.ytPlayer = new window.YT!.Player(mount, {
           width: 96,
           height: 54,
@@ -380,15 +548,16 @@ export class AlunAudioEngine {
             fs: 0,
             playsinline: 1,
             rel: 0,
-            origin:
-              window.location.protocol === 'file:'
-                ? 'https://www.youtube.com'
-                : window.location.origin,
+            origin: window.location.origin,
           },
           events: {
             onReady: () => {
               if (this.disposed) {
-                resolve();
+                if (!settled) {
+                  settled = true;
+                  window.clearTimeout(timeoutId);
+                  resolve();
+                }
                 return;
               }
               this.ytReady = true;
@@ -403,32 +572,20 @@ export class AlunAudioEngine {
                   this.ytPlayer?.cueVideoById(pending.videoId, 0);
                 }
               }
-              resolve();
-            },
-            onStateChange: (ev) => {
-              if (this.disposed || this.activeTrack?.source !== 'youtube') return;
-              if (ev.data === 1) {
-                this.isPlayingState = true;
-                this.applyYtAudioSettings();
-                this.startYtPoller();
-              } else if (ev.data === 2) {
-                this.isPlayingState = false;
-                this.stopYtPoller();
-              } else if (ev.data === 0) {
-                this.isPlayingState = false;
-                this.stopYtPoller();
-                this.callbacks.onEnded();
+              if (!settled) {
+                settled = true;
+                window.clearTimeout(timeoutId);
+                resolve();
               }
             },
+            onStateChange: (ev) => handleYtState(ev.data),
             onError: (ev) => {
-              if (this.disposed || this.activeTrack?.source !== 'youtube') return;
-              this.isPlayingState = false;
-              this.stopYtPoller();
-              if ((ev.data === 101 || ev.data === 150) && this.callbacks.onEmbedBlocked) {
-                this.callbacks.onEmbedBlocked(this.activeTrack);
-                return;
+              if (!settled) {
+                settled = true;
+                window.clearTimeout(timeoutId);
+                resolve();
               }
-              this.callbacks.onError('Sumber stream lagu ini sedang tidak tersedia. Coba pilih lagu lain.');
+              handleYtError(ev.data);
             },
           },
         });
@@ -651,9 +808,23 @@ export class AlunAudioEngine {
       return;
     }
 
+    const apiBase = getApiBaseUrl();
+    const resolvedYoutubeStreamUrl =
+      track.source === 'youtube'
+        ? track.streamUrl && track.streamUrl.startsWith('http')
+          ? track.streamUrl
+          : track.streamUrl && track.streamUrl.startsWith('/')
+            ? `${apiBase}${track.streamUrl}`
+            : track.youtubeId || track.id.startsWith('yt-')
+              ? `${apiBase}/api/yt/stream?id=${encodeURIComponent(
+                  track.youtubeId ?? track.id.replace(/^yt-/, '')
+                )}`
+              : undefined
+        : undefined;
+
     const preferDirectStream =
       track.source === 'youtube' &&
-      Boolean(track.streamUrl) &&
+      Boolean(resolvedYoutubeStreamUrl) &&
       (window.location.protocol === 'file:' ||
         Boolean((window as unknown as { alunDesktop?: { isDesktop?: boolean } }).alunDesktop?.isDesktop));
 
@@ -665,10 +836,12 @@ export class AlunAudioEngine {
         await this.ensureYtPlayer(videoId, autoplay);
         if (autoplay && !this.disposed) {
           this.isPlayingState = true;
+          this.callbacks.onPlayStateChange?.(true);
           this.startYtPoller();
         }
       } catch (err) {
         this.isPlayingState = false;
+        this.callbacks.onPlayStateChange?.(false);
         this.callbacks.onError(
           err instanceof Error ? err.message : 'Gagal memuat dek pemutar stream.'
         );
@@ -677,7 +850,7 @@ export class AlunAudioEngine {
     }
 
     this.playbackMode = 'audio-element';
-    const src = resolvedUrl ?? track.streamUrl;
+    const src = resolvedUrl ?? resolvedYoutubeStreamUrl ?? track.streamUrl;
     if (!src) {
       this.callbacks.onError('Alamat berkas audio tidak tersedia.');
       return;
