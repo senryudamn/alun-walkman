@@ -6,13 +6,15 @@ ALUN is a desktop music player built with React, Three.js, Web Audio DSP, and El
 
 ## Highlights
 
-- **Interactive 3D Walkman & 360° Cassette Inspector**: Clickable 3D transport keys (`PLAY`, `STOP`, `REW`, `FF`, and top-left `HOTLINE` eject) with studio lighting (`RoomEnvironment`), rotatable cassette inspection, and custom SVG/PNG shell skins.
+- **Interactive 3D Walkman & 360° Cassette Inspector**: Clickable 3D transport keys (`PLAY`, `STOP`, `REW`, `FF`, and top-left `HOTLINE` eject) with clear acrylic cassette door window, studio lighting (`RoomEnvironment`), rotatable cassette inspection, and custom SVG/PNG shell skins.
+- **Floating Compact Mini-Widget on Minimize**: Minimizing ALUN automatically surfaces a semi-retro floating widget (album sleeve + sage-olive reflective LCD + transport controls) alongside a live Windows taskbar badge and window title indicator.
+- **Seamless Full-Track Streaming & Pre-Warm Cache**: Combines instant audio proxy streaming, automatic HLS (`m3u8`) full-track caching, next-track queue pre-warming, and an HTTP YouTube IFrame bridge fallback so tracks never stall mid-playback.
 - **Separated Saved Rack & Offline PC Downloads**: Keeps saved online cassettes (`Saved Rack`) clearly separated from offline MP3/M4A files in `~/Music/ALUN` (`PC Downloads`) with zero duplicate entries.
 - **Dedicated Playlists Tab & Play All Queue**: One-click clipboard paste for Spotify and YouTube playlist URLs, saved playlist links with `Copy Link`, and `Play All` queue playback across full playlists and mixtapes.
 - **Official Catalog Search & Recommendations**: Prioritizes official studio tracks and surfaces curated picks by genre, mood, and favorite artists.
 - **Built-in GitHub Releases Update Checker**: Checks `senryudamn/alun-walkman` releases right inside Settings and links directly to the newest `.exe` installer.
 - **J-Card Synced Lyrics & Studio DSP**: Auto-fetches synced lyrics from LRCLIB, includes a 10-band EQ, tape warmth filter, room ambience mixer, sleep timer, and Side A / Side B Mixtape PNG J-Card export.
-- **Bilingual Interface (`ID` / `EN`) & Dual Themes**: Switch instantly between Indonesian and English, and between **Studio Slate (Dark)** and **Paper Press (Light)** finishes.
+- **Bilingual Interface (`ID` / `EN`) & Eye-Comfortable Semi-Retro Themes**: Switch instantly between Indonesian and English, and between **Espresso Analog (Dark)** and **Warm Parchment Stone (Light)** finishes with sage-olive LCD readouts.
 - **December 26 Rewind**: Tracks actual listening minutes locally and unlocks a printable Rewind summary card.
 
 ## Desktop Installation (Windows)

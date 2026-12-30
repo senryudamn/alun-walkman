@@ -95,17 +95,45 @@ function readAppVersion() {
   } catch {
     // Fallback
   }
-  return '0.3.2';
+  return '0.4.0';
 }
 
 const APP_VERSION = readAppVersion();
 
-let cachedNodeRuntimeFlag = null;
+let cachedJsRuntimeArgs = null;
 async function getYtDlpJsArgs() {
-  if (cachedNodeRuntimeFlag === null) {
-    cachedNodeRuntimeFlag = await probeBinary('node', ['--version']);
+  if (cachedJsRuntimeArgs !== null) {
+    return cachedJsRuntimeArgs;
   }
-  return cachedNodeRuntimeFlag ? ['--js-runtimes', 'node'] : [];
+  const hasSystemNode = await probeBinary('node', ['--version']);
+  if (hasSystemNode) {
+    cachedJsRuntimeArgs = ['--js-runtimes', 'node'];
+    return cachedJsRuntimeArgs;
+  }
+  const electronExec = process.env.ALUN_ELECTRON_EXEC || (process.versions?.electron ? process.execPath : '');
+  if (electronExec && fs.existsSync(electronExec)) {
+    try {
+      await fsp.mkdir(STREAM_CACHE_DIR, { recursive: true });
+      const shimPath = path.join(
+        STREAM_CACHE_DIR,
+        process.platform === 'win32' ? 'alun-node-runtime.cmd' : 'alun-node-runtime.sh'
+      );
+      const shimBody =
+        process.platform === 'win32'
+          ? `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${electronExec}" %*\r\n`
+          : `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "${electronExec}" "$@"\n`;
+      await fsp.writeFile(shimPath, shimBody, 'utf8');
+      if (process.platform !== 'win32') {
+        await fsp.chmod(shimPath, 0o755).catch(() => {});
+      }
+      cachedJsRuntimeArgs = ['--js-runtimes', `node:${shimPath}`];
+      return cachedJsRuntimeArgs;
+    } catch {
+      // Fallback below
+    }
+  }
+  cachedJsRuntimeArgs = [];
+  return cachedJsRuntimeArgs;
 }
 
 function parseSemverTuple(raw) {
@@ -222,17 +250,114 @@ function buildBoundedRangeHeader(rawRange, totalBytes) {
   return `bytes=${start}-${totalBytes ? Math.min(end, totalBytes - 1) : end}`;
 }
 
-async function probeStreamCandidate(url, ua = IOS_UA) {
+/** @type {Map<string, Promise<string>>} */
+const streamCacheJobs = new Map();
+
+async function pruneStreamCacheDir(maxFiles = 35) {
   try {
-    const res = await fetch(url, {
+    const entries = await fsp.readdir(STREAM_CACHE_DIR, { withFileTypes: true });
+    const cached = [];
+    for (const ent of entries) {
+      if (!ent.isFile() || !/\.(m4a|mp4|webm)$/i.test(ent.name) || ent.name.includes('.part')) continue;
+      const fp = path.join(STREAM_CACHE_DIR, ent.name);
+      const st = await fsp.stat(fp).catch(() => null);
+      if (st) cached.push({ fp, mtimeMs: st.mtimeMs });
+    }
+    if (cached.length <= maxFiles) return;
+    cached.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const old of cached.slice(0, cached.length - maxFiles)) {
+      await fsp.rm(old.fp, { force: true }).catch(() => {});
+    }
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+async function ensureStreamCached(videoId) {
+  if (!VIDEO_ID_RE.test(videoId)) {
+    throw new Error('ID stream tidak valid.');
+  }
+  const targetPath = path.join(STREAM_CACHE_DIR, `${videoId}.m4a`);
+  if (fs.existsSync(targetPath)) {
+    const st = await fsp.stat(targetPath).catch(() => null);
+    if (st && st.size > 16384) return targetPath;
+  }
+
+  const inflight = streamCacheJobs.get(videoId);
+  if (inflight) return inflight;
+
+  const job = (async () => {
+    await fsp.mkdir(STREAM_CACHE_DIR, { recursive: true });
+    const stamp = `${videoId}-${Date.now()}`;
+    const partPrefix = path.join(STREAM_CACHE_DIR, `${stamp}.part`);
+    const outputTemplate = `${partPrefix}.%(ext)s`;
+    const jsArgs = await getYtDlpJsArgs();
+    const ffArgs = FFMPEG_INFO.bundled ? ['--ffmpeg-location', path.dirname(FFMPEG_BIN)] : [];
+    const args = [
+      ...jsArgs,
+      ...ffArgs,
+      '-f',
+      'ba[protocol=m3u8_native]/ba[protocol*=m3u8]/best[protocol*=m3u8]/bestaudio[ext=m4a]/bestaudio',
+      '--no-warnings',
+      '--no-playlist',
+      '--force-overwrites',
+      '-o',
+      outputTemplate,
+      `https://www.youtube.com/watch?v=${videoId}`,
+    ];
+
+    try {
+      await execFileAsync(YTDLP_BIN, args, { timeout: 60000, maxBuffer: 4 * 1024 * 1024 });
+      const files = await fsp.readdir(STREAM_CACHE_DIR);
+      const produced = files.find((name) => name.startsWith(`${stamp}.part.`));
+      if (!produced) {
+        throw new Error('Cache stream audio gagal dibuat.');
+      }
+      const producedPath = path.join(STREAM_CACHE_DIR, produced);
+      await fsp.rename(producedPath, targetPath);
+      void pruneStreamCacheDir();
+      return targetPath;
+    } finally {
+      const leftover = await fsp.readdir(STREAM_CACHE_DIR).catch(() => []);
+      for (const name of leftover) {
+        if (name.startsWith(`${stamp}.part`)) {
+          await fsp.rm(path.join(STREAM_CACHE_DIR, name), { force: true }).catch(() => {});
+        }
+      }
+    }
+  })().finally(() => {
+    streamCacheJobs.delete(videoId);
+  });
+
+  streamCacheJobs.set(videoId, job);
+  return job;
+}
+
+async function probeStreamCandidate(url, ua = IOS_UA, totalBytes = null) {
+  try {
+    const res0 = await fetch(url, {
       headers: {
         Range: 'bytes=0-63',
         'User-Agent': ua,
       },
       signal: AbortSignal.timeout(6000),
     });
-    res.body?.cancel().catch(() => {});
-    return res.ok || res.status === 206;
+    res0.body?.cancel().catch(() => {});
+    if (!res0.ok && res0.status !== 206) return false;
+
+    // Verify past YouTube's 1 MB progressive preview block so playback doesn't stall at ~0:07
+    if (!totalBytes || totalBytes > 1100000) {
+      const resMid = await fetch(url, {
+        headers: {
+          Range: 'bytes=1048576-1048639',
+          'User-Agent': ua,
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+      resMid.body?.cancel().catch(() => {});
+      if (!resMid.ok && resMid.status !== 206) return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -256,10 +381,11 @@ async function resolveAudioUrl(videoId, options = {}) {
       const fmt = info.chooseFormat({ type: 'audio', quality: 'best' });
       const url = await fmt.decipher(yt.session.player);
       if (url && url.startsWith('http')) {
-        const reachable = await probeStreamCandidate(url, IOS_UA);
+        const lenNum = Number(fmt.content_length);
+        const totalBytes = Number.isFinite(lenNum) && lenNum > 0 ? lenNum : null;
+        const reachable = await probeStreamCandidate(url, IOS_UA, totalBytes);
         if (!reachable) continue;
         const mimeType = fmt.mime_type?.split(';')[0] || 'audio/mp4';
-        const totalBytes = Number.isFinite(fmt.content_length) ? Number(fmt.content_length) : null;
         const entry = {
           client,
           url,
@@ -275,35 +401,7 @@ async function resolveAudioUrl(videoId, options = {}) {
     }
   }
 
-  const jsArgs = await getYtDlpJsArgs();
-  const { stdout } = await execFileAsync(
-    YTDLP_BIN,
-    [
-      ...jsArgs,
-      '-f',
-      'bestaudio[ext=m4a]/bestaudio',
-      '-g',
-      '--no-warnings',
-      '--no-playlist',
-      `https://www.youtube.com/watch?v=${videoId}`,
-    ],
-    { timeout: 25000, maxBuffer: 1024 * 1024 }
-  );
-
-  const resolvedUrl = stdout.trim().split(/\r?\n/)[0]?.trim();
-  if (!resolvedUrl || !resolvedUrl.startsWith('http')) {
-    throw new Error('Tidak dapat mengekstrak alamat audio dari katalog.');
-  }
-
-  const entry = {
-    client: 'YTDLP',
-    url: resolvedUrl,
-    mimeType: 'audio/mp4',
-    totalBytes: null,
-    expiresAt: Date.now() + 10 * 60 * 1000,
-  };
-  streamCache.set(videoId, entry);
-  return entry;
+  throw new Error('Progressive client blocked past 1MB; switching to HLS stream cache.');
 }
 
 async function searchWithYtDlp(query, limit = 12) {
@@ -583,12 +681,23 @@ async function downloadTrackToDisk({ videoId, title, artist, album = 'ALUN Colle
   const rawTempPath = path.join(os.tmpdir(), `alun-raw-${stamp}.m4a`);
   const coverTempPath = path.join(os.tmpdir(), `alun-cover-${stamp}.jpg`);
 
+  const cachedStreamPath = path.join(STREAM_CACHE_DIR, `${videoId}.m4a`);
   let usedInnerTube = false;
-  try {
-    await downloadViaInnerTubeChunks(videoId, rawTempPath);
-    usedInnerTube = true;
-  } catch {
-    await fsp.rm(rawTempPath, { force: true }).catch(() => {});
+  if (fs.existsSync(cachedStreamPath)) {
+    try {
+      await fsp.copyFile(cachedStreamPath, rawTempPath);
+      usedInnerTube = true;
+    } catch {
+      await fsp.rm(rawTempPath, { force: true }).catch(() => {});
+    }
+  }
+  if (!usedInnerTube) {
+    try {
+      await downloadViaInnerTubeChunks(videoId, rawTempPath);
+      usedInnerTube = true;
+    } catch {
+      await fsp.rm(rawTempPath, { force: true }).catch(() => {});
+    }
   }
 
   if (usedInnerTube) {
@@ -625,8 +734,10 @@ async function downloadTrackToDisk({ videoId, title, artist, album = 'ALUN Colle
   } else {
     const outputTemplate = path.join(DOWNLOAD_DIR, `${safeBase}.%(ext)s`);
     const jsArgs = await getYtDlpJsArgs();
+    const ffLocArgs = FFMPEG_INFO.bundled ? ['--ffmpeg-location', path.dirname(FFMPEG_BIN)] : [];
     const args = [
       ...jsArgs,
+      ...ffLocArgs,
       '-f',
       'ba[protocol=m3u8_native]/ba[protocol*=m3u8]/best[protocol*=m3u8]/bestaudio',
       '--extract-audio',
@@ -1442,6 +1553,17 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (reqUrl.pathname === '/api/yt/prewarm') {
+    const videoId = (reqUrl.searchParams.get('id') || '').trim();
+    if (!VIDEO_ID_RE.test(videoId)) {
+      sendJson(res, 400, { error: 'ID stream tidak valid.' });
+      return;
+    }
+    void ensureStreamCached(videoId).catch(() => {});
+    sendJson(res, 200, { ok: true, queuing: videoId });
+    return;
+  }
+
   if (reqUrl.pathname === '/api/yt/stream') {
     const videoId = (reqUrl.searchParams.get('id') || '').trim();
     if (!VIDEO_ID_RE.test(videoId)) {
@@ -1456,29 +1578,27 @@ const server = http.createServer(async (req, res) => {
     }
 
     try {
-      let resolved = await resolveAudioUrl(videoId);
-      const boundedRange = buildBoundedRangeHeader(req.headers.range, resolved.totalBytes);
-      const upstreamHeaders = {
-        Range: boundedRange,
-        'User-Agent': IOS_UA,
-      };
+      let resolved;
+      try {
+        resolved = await resolveAudioUrl(videoId);
+      } catch {
+        const readyFile = await ensureStreamCached(videoId);
+        serveLocalFileWithRange(req, res, readyFile, 'audio/mp4');
+        return;
+      }
 
-      let upstream = await fetch(resolved.url, { headers: upstreamHeaders });
+      const boundedRange = buildBoundedRangeHeader(req.headers.range, resolved.totalBytes);
+      const upstream = await fetch(resolved.url, {
+        headers: {
+          Range: boundedRange,
+          'User-Agent': IOS_UA,
+        },
+      });
       if (!upstream.ok && upstream.status !== 206) {
         streamCache.delete(videoId);
-        resolved = await resolveAudioUrl(videoId, {
-          skipClients: resolved.client ? [resolved.client] : [],
-        });
-        upstream = await fetch(resolved.url, {
-          headers: {
-            Range: buildBoundedRangeHeader(req.headers.range, resolved.totalBytes),
-            'User-Agent': IOS_UA,
-          },
-        });
-        if (!upstream.ok && upstream.status !== 206) {
-          sendJson(res, 502, { error: `Stream audio merespons ${upstream.status}.` });
-          return;
-        }
+        const readyFile = await ensureStreamCached(videoId);
+        serveLocalFileWithRange(req, res, readyFile, 'audio/mp4');
+        return;
       }
 
       const contentRange = upstream.headers.get('content-range');

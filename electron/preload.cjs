@@ -6,6 +6,13 @@ contextBridge.exposeInMainWorld('alunDesktop', {
   toggleMiniDesklet: () => ipcRenderer.send('alun:toggle-mini'),
   setLocale: (locale) => ipcRenderer.send('alun:set-locale', locale),
   updatePresence: (payload) => ipcRenderer.send('alun:update-presence', payload),
+  getWidgetState: () => ipcRenderer.invoke('alun:get-widget-state'),
+  sendWidgetAction: (action) => ipcRenderer.send('alun:widget-action', action),
+  onWidgetState: (handler) => {
+    const wrapped = (_evt, state) => handler(state);
+    ipcRenderer.on('alun:widget-state', wrapped);
+    return () => ipcRenderer.removeListener('alun:widget-state', wrapped);
+  },
   onMediaKey: (handler) => {
     const wrapped = (_evt, action) => handler(action);
     ipcRenderer.on('alun:media-key', wrapped);

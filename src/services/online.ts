@@ -363,6 +363,12 @@ export async function fetchMusicRecommendations(
   };
 }
 
+export function prewarmTrackStream(videoId?: string): void {
+  if (!videoId) return;
+  const base = getApiBaseUrl();
+  void fetch(`${base}/api/yt/prewarm?id=${encodeURIComponent(videoId)}`).catch(() => {});
+}
+
 export function getAudioBackupZipDownloadUrl(): string {
   return `${getApiBaseUrl()}/api/backup/export-zip`;
 }

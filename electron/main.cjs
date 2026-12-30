@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, nativeImage, session, shell } = require('electron');
+const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, nativeImage, session, shell, screen } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
@@ -6,11 +6,22 @@ const net = require('node:net');
 const { spawn } = require('node:child_process');
 
 let mainWindow = null;
+let miniWindow = null;
 let tray = null;
 let backendProc = null;
 let isMiniDesklet = false;
 let savedBounds = { width: 1280, height: 800 };
 let currentLocale = 'id';
+let latestPresence = {
+  title: '',
+  artist: '',
+  coverUrl: '',
+  isPlaying: false,
+  currentTimeSec: 0,
+  durationSec: 0,
+  theme: 'dark',
+  locale: 'id',
+};
 
 // Optional Discord Rich Presence via Windows local IPC pipe (no native addon required)
 let discordPipe = null;
@@ -127,6 +138,7 @@ async function ensureBackendServer() {
         ...process.env,
         ELECTRON_RUN_AS_NODE: '1',
         ALUN_RESOURCES_DIR: process.resourcesPath || '',
+        ALUN_ELECTRON_EXEC: process.execPath,
         ALUN_APP_VERSION: app.getVersion(),
         HOST: '127.0.0.1',
         PORT: '8787',
@@ -221,19 +233,92 @@ function buildLocalizedTrayMenu() {
   ]);
 }
 
+function createTaskbarOverlayBadge(playing) {
+  const fill = playing ? '#C95B3C' : '#7C8F74';
+  const glyph = playing
+    ? '<polygon points="6,4 13,8 6,12" fill="#F6F2EA"/>'
+    : '<rect x="5.5" y="4.5" width="2" height="7" fill="#F6F2EA"/><rect x="9.5" y="4.5" width="2" height="7" fill="#F6F2EA"/>';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7.5" fill="${fill}" stroke="#171412" stroke-width="1"/>${glyph}</svg>`;
+  return nativeImage.createFromDataURL(
+    `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`
+  );
+}
+
+function getAppPageUrl(hash = '') {
+  const devUrl = process.env.ALUN_DEV_URL;
+  if (devUrl) {
+    return hash ? `${devUrl.replace(/#.*$/, '')}#${hash}` : devUrl;
+  }
+  const distHtml = path.join(__dirname, '..', 'dist', 'index.html');
+  const fileUrl = `file://${distHtml.replace(/\\/g, '/')}`;
+  return hash ? `${fileUrl}#${hash}` : fileUrl;
+}
+
+function ensureMiniWidgetWindow(showImmediately = true) {
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.webContents.send('alun:widget-state', latestPresence);
+    if (showImmediately) {
+      miniWindow.showInactive();
+    }
+    return miniWindow;
+  }
+
+  const display = screen.getPrimaryDisplay();
+  const wa = display.workArea;
+  const w = 396;
+  const h = 114;
+
+  miniWindow = new BrowserWindow({
+    width: w,
+    height: h,
+    x: wa.x + wa.width - w - 16,
+    y: wa.y + wa.height - h - 16,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  miniWindow.setAlwaysOnTop(true, 'floating');
+  void miniWindow.loadURL(getAppPageUrl('mini'));
+  miniWindow.webContents.once('did-finish-load', () => {
+    if (!miniWindow || miniWindow.isDestroyed()) return;
+    miniWindow.webContents.send('alun:widget-state', latestPresence);
+    if (showImmediately) {
+      miniWindow.showInactive();
+    }
+  });
+  miniWindow.on('closed', () => {
+    miniWindow = null;
+  });
+  return miniWindow;
+}
+
+function hideMiniWidgetWindow() {
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.hide();
+  }
+}
+
 function toggleMiniDeskletMode() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (!isMiniDesklet) {
-    const b = mainWindow.getBounds();
-    savedBounds = { width: b.width, height: b.height };
-    mainWindow.setAlwaysOnTop(true, 'floating');
-    mainWindow.setSize(520, 320, true);
-    isMiniDesklet = true;
-  } else {
-    mainWindow.setAlwaysOnTop(false);
-    mainWindow.setSize(savedBounds.width || 1280, savedBounds.height || 800, true);
+  if (miniWindow && !miniWindow.isDestroyed() && miniWindow.isVisible()) {
+    hideMiniWidgetWindow();
     isMiniDesklet = false;
+    return;
   }
+  ensureMiniWidgetWindow(true);
+  isMiniDesklet = true;
 }
 
 async function createMainWindow() {
@@ -248,13 +333,39 @@ async function createMainWindow() {
     minHeight: 300,
     title: 'ALUN: Walkman & Mixtape 3D',
     icon: appIcon,
-    backgroundColor: '#141619',
+    backgroundColor: '#171412',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  mainWindow.on('minimize', () => {
+    if (latestPresence.title || latestPresence.isPlaying) {
+      ensureMiniWidgetWindow(true);
+    }
+  });
+
+  mainWindow.on('restore', () => {
+    hideMiniWidgetWindow();
+    isMiniDesklet = false;
+  });
+
+  mainWindow.on('show', () => {
+    if (!mainWindow?.isMinimized()) {
+      hideMiniWidgetWindow();
+      isMiniDesklet = false;
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    if (miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.destroy();
+    }
+    miniWindow = null;
+    mainWindow = null;
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -317,11 +428,67 @@ ipcMain.on('alun:set-locale', (_evt, locale) => {
 });
 
 ipcMain.on('alun:update-presence', (_evt, payload) => {
+  latestPresence = {
+    ...latestPresence,
+    ...(payload || {}),
+  };
   if (tray && payload?.title) {
-    tray.setToolTip(`ALUN: ${payload.title} - ${payload.artist || ''}`);
+    const stateTxt = payload.isPlaying ? '▶' : '❚❚';
+    tray.setToolTip(`ALUN ${stateTxt}: ${payload.title} - ${payload.artist || ''}`);
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (payload?.title) {
+      const prefix = payload.isPlaying ? '▶' : '❚❚';
+      mainWindow.setTitle(`${prefix} ${payload.title} · ${payload.artist || 'ALUN'} — ALUN`);
+      if (process.platform === 'win32') {
+        try {
+          mainWindow.setOverlayIcon(
+            createTaskbarOverlayBadge(Boolean(payload.isPlaying)),
+            payload.isPlaying ? 'Sedang memutar musik' : 'Jeda'
+          );
+        } catch {
+          // Ignore overlay icon error
+        }
+      }
+    } else {
+      mainWindow.setTitle('ALUN: Walkman & Mixtape 3D');
+      if (process.platform === 'win32') {
+        try {
+          mainWindow.setOverlayIcon(null, '');
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  }
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.webContents.send('alun:widget-state', latestPresence);
   }
   updateDiscordActivity(payload || {});
 });
+
+ipcMain.on('alun:widget-action', (_evt, action) => {
+  if (action === 'restore') {
+    hideMiniWidgetWindow();
+    isMiniDesklet = false;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    return;
+  }
+  if (action === 'close') {
+    hideMiniWidgetWindow();
+    isMiniDesklet = false;
+    return;
+  }
+  if (action === 'play-pause' || action === 'next' || action === 'prev') {
+    mainWindow?.webContents.send('alun:media-key', action);
+  }
+});
+
+ipcMain.handle('alun:get-widget-state', () => latestPresence);
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 

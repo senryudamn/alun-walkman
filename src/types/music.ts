@@ -159,3 +159,30 @@ export interface SearchResultState {
   items: Track[];
   errorMessage?: string;
 }
+
+export interface DesktopWidgetState {
+  title: string;
+  artist: string;
+  coverUrl?: string;
+  isPlaying: boolean;
+  currentTimeSec?: number;
+  durationSec: number;
+  theme?: ThemeMode;
+  locale?: 'id' | 'en';
+}
+
+declare global {
+  interface Window {
+    alunDesktop?: {
+      isDesktop: boolean;
+      ensureBackend?: () => Promise<boolean>;
+      toggleMiniDesklet: () => void;
+      setLocale?: (locale: 'id' | 'en') => void;
+      updatePresence: (payload: DesktopWidgetState) => void;
+      getWidgetState?: () => Promise<DesktopWidgetState>;
+      sendWidgetAction?: (action: 'play-pause' | 'next' | 'prev' | 'restore' | 'close') => void;
+      onWidgetState?: (handler: (state: DesktopWidgetState) => void) => () => void;
+      onMediaKey: (handler: (action: 'play-pause' | 'next' | 'prev') => void) => () => void;
+    };
+  }
+}

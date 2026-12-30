@@ -45,6 +45,7 @@ import {
   findFallbackCandidates,
   importPlaylistCatalog,
   openPcDownloadFolder,
+  prewarmTrackStream,
   searchCatalogTracks,
 } from './services/online';
 import { generateRoomCode, RoomSyncClient, type SyncTransportMode } from './services/roomSync';
@@ -94,24 +95,6 @@ import type {
   ThemeMode,
   Track,
 } from './types/music';
-
-declare global {
-  interface Window {
-    alunDesktop?: {
-      isDesktop: boolean;
-      ensureBackend?: () => Promise<boolean>;
-      toggleMiniDesklet: () => void;
-      setLocale?: (locale: 'id' | 'en') => void;
-      updatePresence: (payload: {
-        title: string;
-        artist: string;
-        isPlaying: boolean;
-        durationSec: number;
-      }) => void;
-      onMediaKey: (handler: (action: 'play-pause' | 'next' | 'prev') => void) => () => void;
-    };
-  }
-}
 
 const DEFAULT_EFFECTS: AudioEffects = {
   eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -384,16 +367,43 @@ export function App() {
     return () => window.clearInterval(id);
   }, [isPlaying, currentTrack?.id]);
 
-  // Sync presence with desktop Electron wrapper (Discord RPC & Tray tooltip)
+  // Sync presence with desktop Electron wrapper (Discord RPC, Tray, Taskbar & Floating Mini-Widget)
+  const roundedPosSec = Math.floor(currentTimeSec);
   useEffect(() => {
-    if (!window.alunDesktop?.updatePresence || !currentTrack) return;
+    if (!window.alunDesktop?.updatePresence) return;
     window.alunDesktop.updatePresence({
-      title: currentTrack.title,
-      artist: currentTrack.artist,
+      title: currentTrack?.title ?? '',
+      artist: currentTrack?.artist ?? '',
+      coverUrl: currentTrack?.coverUrl,
       isPlaying,
-      durationSec: currentTrack.durationSec,
+      currentTimeSec: roundedPosSec,
+      durationSec: durationSec > 0 ? durationSec : currentTrack?.durationSec ?? 0,
+      theme,
+      locale,
     });
-  }, [currentTrack?.id, currentTrack?.title, currentTrack?.artist, isPlaying]);
+  }, [
+    currentTrack?.id,
+    currentTrack?.title,
+    currentTrack?.artist,
+    currentTrack?.coverUrl,
+    currentTrack?.durationSec,
+    isPlaying,
+    roundedPosSec,
+    durationSec,
+    theme,
+    locale,
+  ]);
+
+  // Pre-warm next track stream cache in the background for seamless gap-free skipping
+  useEffect(() => {
+    if (!isPlaying || !currentTrack || playbackList.length < 2) return;
+    const idx = playbackList.findIndex((t) => t.id === currentTrack.id);
+    const nextTrack = playbackList[(Math.max(0, idx) + 1) % playbackList.length];
+    if (!nextTrack || nextTrack.source !== 'youtube') return;
+    const nextVid = nextTrack.youtubeId ?? nextTrack.id.replace(/^yt-/, '');
+    const id = window.setTimeout(() => prewarmTrackStream(nextVid), 2400);
+    return () => window.clearTimeout(id);
+  }, [isPlaying, currentTrack?.id, playbackList]);
 
   const publishRoomUpdate = useCallback(
     (track: Track | null, playing: boolean, positionSec: number, lastEvent: string) => {

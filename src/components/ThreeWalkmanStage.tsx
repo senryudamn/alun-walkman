@@ -531,7 +531,7 @@ export const ThreeWalkmanStage: React.FC<ThreeWalkmanStageProps> = ({
       0.08,
       0.11,
       winLocalX,
-      winLocalY,
+      winLocalY - 1.43,
       winW,
       winH,
       winR
