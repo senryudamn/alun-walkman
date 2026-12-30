@@ -6,19 +6,18 @@ ALUN is a desktop music player built with React, Three.js, Web Audio DSP, and El
 
 ## Highlights
 
-- **Metrolist Song Action Sheet (`⋮`), Select All & Batch Actions**: Three-dot track menu featuring `Start Radio`, `Add to Playlist`, `Share`, `Play Next`, `Add to Queue`, `Pin to Speed Dial`, `Add/Remove Rack`, `Like ♥`, `Dislike`, `Block Artist`, `Download/Delete Offline`, `Edit Title & Artist`, `View Artist`, `View Album`, and `Song Details`, plus `Select All` bulk actions (`+ To Playlist`, `+ To Rack`, `+ Queue`, and sequential batch downloads).
-- **Stage `Video` Mode & Kinetic Lyrics with Romanization**: Toggle directly between `3D Deck`, `2D Deck`, and `Video` (YouTube Music Video player), plus an interactive J-Card teleprompter featuring 14-bar equalizer, click-to-seek timestamps, and one-click `Romaji` / `Translate` lyrics assistance.
+- **Direct `VISIONOS` / `ANDROID_VR` Opus Audio Proxy & Strict Track Identity**: Streams catalog audio directly through ALUN's local `206 Partial Content` proxy (WebM Opus `itag 251` prioritized for universal desktop Chromium/Electron playback) with 15-second next-track stream preloading, exact `videoId` refresh retries, duration-guarded fallback search (`±8s`), and a manual `"Wrong audio? Switch source"` picker—eliminating unintended silent switches to unrelated videos.
+- **Multi-Provider Word-Sync Lyrics & Calibration**: Fetches syllable/word-by-word karaoke timing from `YouLy+` (`LyricsPlus` mirrors) alongside `LRCLIB` and `NetEase` in one waterfall, featuring audio-reactive glow, per-track `-0.25s / +0.25s` sync offset calibration, provider switcher chips, and `Romaji` / `Translate` assistance.
+- **ALUN Lyric & Cassette Share Studio**: Export high-resolution lyric cards (`9:16`, `4:5`, `1:1`) in `Cassette Shell`, `Liner Notes`, or `Blurred Velvet` themes as crisp `.png` images, record animated cassette + Web Audio `.webm` video clips directly from the active audio stream, or copy timestamped track quotes.
+- **Metrolist Song Action Sheet (`⋮`), Select All & Batch Actions**: Three-dot track menu featuring `Start Radio`, `Add to Playlist`, `Share Lyric Card`, `Play Next`, `Add to Queue`, `Pin to Speed Dial`, `Add/Remove Rack`, `Like ♥`, `Dislike`, `Block Artist`, `Download/Delete Offline`, `Edit Title & Artist`, `View Artist`, `View Album`, `Wrong audio? Switch source`, and `Song Details`, plus `Select All` bulk actions (`+ To Playlist`, `+ To Rack`, `+ Queue`, and sequential batch downloads).
+- **Stage `Video` Mode & Kinetic Lyrics**: Toggle directly between `3D Deck`, `2D Deck`, and `Video` (YouTube Music Video player), or inspect synced J-Card lyrics right on the Walkman stage.
 - **Speed Dial, Up Next Queue & Artist/Album Browser**: Pinned Speed Dial cards, automatic `Liked Songs` & `Play History` quick queues, full `Up Next` queue manager (reorder, remove, or save as playlist), Artist & Album discography explorer, and SFW/Content Filters.
 - **Interactive 3D Walkman & 360° Cassette Inspector**: Clickable 3D transport keys (`PLAY`, `STOP`, `REW`, `FF`, and top-left `HOTLINE` eject) with clear acrylic cassette door window, studio lighting (`RoomEnvironment`), rotatable cassette inspection, and custom SVG/PNG shell skins.
-- **Floating Compact Mini-Widget on Minimize**: Minimizing ALUN automatically surfaces a semi-retro floating widget (album sleeve + sage-olive reflective LCD + transport controls) alongside a live Windows taskbar badge and window title indicator.
-- **Fast Live MP3 Streaming & Instant Switch Abort**: Streams uncached audio cleanly via live `yt-dlp` → `ffmpeg` MP3 pipe (~3.5s first sound) while writing to local cache, immediately aborting in-flight child processes on rapid or accidental track switches, plus next-track pre-warming and an HTTP YouTube IFrame bridge fallback.
+- **Floating Compact Mini-Widget & Discord Rich Presence**: Minimizing ALUN surfaces a semi-retro floating widget (album sleeve + sage-olive reflective LCD + transport controls), Windows taskbar integration, and live Discord Rich Presence with automatic IPC reconnection and track countdown timestamps.
 - **Separated Saved Rack & Offline PC Downloads**: Keeps saved online cassettes (`Saved Rack`) clearly separated from offline MP3/M4A files in `~/Music/ALUN` (`PC Downloads`) with zero duplicate entries.
-- **Multi-Source Playlist Hub & Metrolist Backup Reader**: Import local **Metrolist backups** (`.zip` or `song.db` — extracting every playlist & Liked Songs in milliseconds), paste public links from **YouTube / YouTube Music**, **Spotify**, **Apple Music**, **Deezer**, and **Tidal** (plus Amazon Music link / CSV fallback), or load **CSV / TSV / M3U / M3U8 / JSON** playlist files, with `Copy Link` and one-click `Play All` queues.
-- **Official Catalog Search & Recommendations**: Prioritizes official studio tracks and surfaces curated picks by genre, mood, and favorite artists.
-- **Built-in GitHub Releases Update Checker**: Checks `senryudamn/alun-walkman` releases right inside Settings and links directly to the newest `.exe` installer.
-- **J-Card Synced Lyrics & Studio DSP**: Auto-fetches synced lyrics from LRCLIB, includes a 10-band EQ, tape warmth filter, room ambience mixer, sleep timer, and Side A / Side B Mixtape PNG J-Card export.
-- **Bilingual Interface (`ID` / `EN`) & Eye-Comfortable Semi-Retro Themes**: Switch instantly between Indonesian and English, and between **Espresso Analog (Dark)** and **Warm Parchment Stone (Light)** finishes with sage-olive LCD readouts.
-- **December 26 Rewind**: Tracks actual listening minutes locally and unlocks a printable Rewind summary card.
+- **Multi-Source Playlist Hub & Metrolist Backup Reader**: Import local **Metrolist backups** (`.zip` or `song.db` — extracting every playlist & Liked Songs), paste public links from **YouTube / YouTube Music**, **Spotify**, **Apple Music**, **Deezer**, and **Tidal** (plus Amazon Music link / CSV fallback), or load **CSV / TSV / M3U / M3U8 / JSON** playlist files, with `Copy Link` and one-click `Play All` queues.
+- **Official Catalog Search & Built-in GitHub Update Checker**: Prioritizes official studio tracks, surfaces curated picks by genre, mood, and favorite artists, and checks `senryudamn/alun-walkman` releases directly from Settings.
+- **Studio DSP, Bilingual UI (`ID` / `EN`) & December 26 Rewind**: 10-band EQ, tape warmth filter, room ambience mixer, sleep timer, Mixtape PNG J-Card export, `Espresso Analog (Dark)` & `Warm Parchment Stone (Light)` themes, and local December 26 Rewind summary.
 
 ## Desktop Installation (Windows)
 
@@ -88,7 +87,7 @@ alun-walkman/
 
 ## Network Dependencies
 
-ALUN communicates only with local loopback W.0.0.1:8787 for audio proxying, Metrolist SQLite backup parsing, and disk backup, plus public catalog/lyrics endpoints (YouTube, Spotify, Apple Music, Deezer, Tidal, and lrclib.net) when online.
+ALUN communicates only with local loopback `127.0.0.1:8787` for audio proxying, Metrolist SQLite backup parsing, and disk backup, plus public catalog/lyrics/streaming endpoints (YouTube / YouTube Music, Spotify, Apple Music, Deezer, Tidal, YouLy+, LRCLIB, and NetEase) when online.
 
 ## License
 

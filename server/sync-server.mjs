@@ -22,12 +22,14 @@ import YTMusic from 'ytmusic-api';
 import { Innertube } from 'youtubei.js';
 import {
   detectPlaylistSource,
+  filterDurationGuardedCandidates,
   parseBulkTrackLines,
   parsePlaylistFileContent,
   rankOfficialCatalogItems,
   sanitizeArtistName,
   sanitizeTrackTitle,
 } from './catalogRanker.mjs';
+import { fetchWaterfallLyrics } from './lyricsWaterfall.mjs';
 import { parseMetrolistBackupBuffer } from './metrolistParser.mjs';
 import {
   buildRecommendationQueries,
@@ -98,7 +100,7 @@ function readAppVersion() {
   } catch {
     // Fallback
   }
-  return '0.6.0';
+  return '0.7.0';
 }
 
 const APP_VERSION = readAppVersion();
@@ -222,10 +224,39 @@ async function getInnerTube() {
 
 const IOS_UA =
   'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)';
+const VISIONOS_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
 const CHUNK_SIZE = 524288;
 
-/** @type {Map<string, { url: string, mimeType: string, totalBytes: number | null, expiresAt: number }>} */
+/** @type {Map<string, { client: string, ua: string, url: string, mimeType: string, totalBytes: number | null, expiresAt: number }>} */
 const streamCache = new Map();
+let cachedVisitorData = '';
+let cachedVisitorExpiry = 0;
+
+async function getAnonymousVisitorData(forceRefresh = false) {
+  if (!forceRefresh && cachedVisitorData && cachedVisitorExpiry > Date.now()) {
+    return cachedVisitorData;
+  }
+  try {
+    const res = await fetch('https://www.youtube.com/sw.js_data', {
+      headers: { 'User-Agent': VISIONOS_UA },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.ok) {
+      const raw = await res.text();
+      const arr = JSON.parse(raw.replace(/^\)\]\}'/, '').trim());
+      const token = String(arr?.[0]?.[2]?.[0]?.[0]?.[13] || '').trim();
+      if (token) {
+        cachedVisitorData = token;
+        cachedVisitorExpiry = Date.now() + 25 * 60 * 1000;
+        return token;
+      }
+    }
+  } catch {
+    // Continue gracefully without visitorData
+  }
+  return cachedVisitorData;
+}
 
 function sanitizeFileSegment(text, fallback = 'ALUN Track') {
   const cleaned = String(text || '')
@@ -514,26 +545,38 @@ function streamLiveMp3AndCache(videoId, req, res) {
   });
 }
 
-async function probeStreamCandidate(url, ua = IOS_UA, totalBytes = null) {
+async function probeStreamCandidate(url, ua = VISIONOS_UA, totalBytes = null) {
   try {
     const res0 = await fetch(url, {
       headers: {
         Range: 'bytes=0-63',
         'User-Agent': ua,
       },
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.timeout(5000),
     });
     res0.body?.cancel().catch(() => {});
     if (!res0.ok && res0.status !== 206) return false;
 
-    // Verify past YouTube's 1 MB progressive preview block so playback doesn't stall at ~0:07
-    if (!totalBytes || totalBytes > 1100000) {
+    // Verify both past YouTube's 1MB preview AND the tail byte so the full track is confirmed intact
+    if (totalBytes && totalBytes > 1100000) {
+      const tailStart = Math.max(0, totalBytes - 512);
+      const tailEnd = totalBytes - 1;
+      const resTail = await fetch(url, {
+        headers: {
+          Range: `bytes=${tailStart}-${tailEnd}`,
+          'User-Agent': ua,
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+      resTail.body?.cancel().catch(() => {});
+      if (!resTail.ok && resTail.status !== 206) return false;
+    } else if (!totalBytes) {
       const resMid = await fetch(url, {
         headers: {
           Range: 'bytes=1048576-1048639',
           'User-Agent': ua,
         },
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(5000),
       });
       resMid.body?.cancel().catch(() => {});
       if (!resMid.ok && resMid.status !== 206) return false;
@@ -544,13 +587,131 @@ async function probeStreamCandidate(url, ua = IOS_UA, totalBytes = null) {
   }
 }
 
+function pickBestAudioFormat(formats) {
+  const audioOnly = (Array.isArray(formats) ? formats : []).filter(
+    (f) => f && f.url && String(f.mimeType || '').startsWith('audio/')
+  );
+  if (audioOnly.length === 0) return null;
+  // Prefer WebM Opus (itag 251 -> 250) first because stock Electron & unbranded Chromium always decode Opus natively without proprietary AAC flags, then AAC 140/139.
+  const byItag = (id) => audioOnly.find((f) => Number(f.itag) === id);
+  return (
+    byItag(251) ||
+    audioOnly.find((f) => String(f.mimeType || '').includes('audio/webm')) ||
+    byItag(250) ||
+    byItag(140) ||
+    audioOnly.find((f) => String(f.mimeType || '').includes('audio/mp4') && Number(f.itag) !== 139) ||
+    byItag(139) ||
+    audioOnly[0]
+  );
+}
+
+async function resolveDirectInnerTubePlayer(videoId) {
+  const visitor = await getAnonymousVisitorData();
+  const attempts = [
+    {
+      name: 'VISIONOS',
+      ua: VISIONOS_UA,
+      headers: {
+        'X-YouTube-Client-Name': '101',
+        'X-YouTube-Client-Version': '0.1',
+        ...(visitor ? { 'X-Goog-Visitor-Id': visitor } : {}),
+        Origin: 'https://www.youtube.com',
+      },
+      client: {
+        clientName: 'VISIONOS',
+        clientVersion: '0.1',
+        osName: 'visionOS',
+        osVersion: '1.3.21O771',
+        deviceMake: 'Apple',
+        deviceModel: 'RealityDevice14,1',
+        ...(visitor ? { visitorData: visitor } : {}),
+        hl: 'en',
+        gl: 'US',
+      },
+    },
+    {
+      name: 'ANDROID_VR',
+      ua: 'com.google.android.apps.youtube.vr.oculus/1.59.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+      headers: {
+        'X-YouTube-Client-Name': '28',
+        'X-YouTube-Client-Version': '1.59.19',
+        ...(visitor ? { 'X-Goog-Visitor-Id': visitor } : {}),
+        Origin: 'https://www.youtube.com',
+      },
+      client: {
+        clientName: 'ANDROID_VR',
+        clientVersion: '1.59.19',
+        androidSdkVersion: 32,
+        osName: 'Android',
+        osVersion: '12L',
+        ...(visitor ? { visitorData: visitor } : {}),
+        hl: 'en',
+        gl: 'US',
+      },
+    },
+  ];
+
+  for (const cfg of attempts) {
+    try {
+      const res = await fetch('https://music.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': cfg.ua,
+          ...cfg.headers,
+        },
+        body: JSON.stringify({
+          videoId,
+          context: { client: cfg.client },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        }),
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data?.playabilityStatus?.status !== 'OK') continue;
+      const picked = pickBestAudioFormat([
+        ...(data?.streamingData?.adaptiveFormats || []),
+        ...(data?.streamingData?.formats || []),
+      ]);
+      if (!picked?.url) continue;
+      const lenNum = Number(picked.contentLength);
+      const totalBytes = Number.isFinite(lenNum) && lenNum > 0 ? lenNum : null;
+      const reachable = await probeStreamCandidate(picked.url, cfg.ua, totalBytes);
+      if (!reachable) continue;
+      return {
+        client: cfg.name,
+        ua: cfg.ua,
+        url: picked.url,
+        mimeType: String(picked.mimeType || 'audio/mp4').split(';')[0],
+        totalBytes,
+        expiresAt: Date.now() + 20 * 60 * 1000,
+      };
+    } catch {
+      // Try next client cleanly
+    }
+  }
+  return null;
+}
+
 async function resolveAudioUrl(videoId, options = {}) {
   const skipClients = new Set(options.skipClients || []);
   const cached = streamCache.get(videoId);
-  if (cached && cached.expiresAt > Date.now() && !skipClients.has(cached.client)) {
+  if (!options.force && cached && cached.expiresAt > Date.now() && !skipClients.has(cached.client)) {
     return cached;
   }
 
+  // Tier 1 (Metrolist + Auralis fast path): direct VISIONOS / ANDROID_VR with anonymous visitorData
+  if (!skipClients.has('VISIONOS')) {
+    const direct = await resolveDirectInnerTubePlayer(videoId);
+    if (direct) {
+      streamCache.set(videoId, direct);
+      return direct;
+    }
+  }
+
+  // Tier 2: youtubei.js deciphered clients
   const yt = await getInnerTube();
   const clientsToTry = ['IOS', 'ANDROID', 'YTMUSIC_ANDROID', 'WEB'].filter(
     (c) => !skipClients.has(c)
@@ -569,6 +730,7 @@ async function resolveAudioUrl(videoId, options = {}) {
         const mimeType = fmt.mime_type?.split(';')[0] || 'audio/mp4';
         const entry = {
           client,
+          ua: IOS_UA,
           url,
           mimeType,
           totalBytes,
@@ -582,7 +744,7 @@ async function resolveAudioUrl(videoId, options = {}) {
     }
   }
 
-  throw new Error('Progressive client blocked past 1MB; switching to HLS stream cache.');
+  throw new Error('Progressive client blocked; switching to yt-dlp live pipe.');
 }
 
 async function searchWithYtDlp(query, limit = 12) {
@@ -836,11 +998,15 @@ async function fetchAlbumDetail(albumId, albumName, artistName) {
   };
 }
 
-async function findEmbeddableFallbacks(query, excludeIds = []) {
+async function findEmbeddableFallbacks(query, excludeIds = [], expectedDurationSec = 0) {
   const excluded = new Set(excludeIds);
-  const candidates = await searchWithYtDlp(`${query} official audio OR lirik`, 12);
-  const filtered = candidates.filter((c) => c.videoId && !excluded.has(c.videoId));
-  return rankOfficialCatalogItems(filtered, query, 'ytdlp').slice(0, 8);
+  const candidates = await searchOfficialCatalog(query).catch(() => []);
+  const ytDlpCandidates =
+    candidates.length < 3 ? await searchWithYtDlp(`${query} official audio`, 10).catch(() => []) : [];
+  const merged = [...candidates, ...ytDlpCandidates].filter(
+    (c) => c.videoId && !excluded.has(c.videoId)
+  );
+  return filterDurationGuardedCandidates(merged, query, expectedDurationSec, 8).slice(0, 8);
 }
 
 async function importYoutubePlaylist(playlistUrl) {
@@ -1854,21 +2020,43 @@ const server = http.createServer(async (req, res) => {
   if (reqUrl.pathname === '/api/yt/fallback') {
     const q = (reqUrl.searchParams.get('q') || '').trim();
     const excludeRaw = (reqUrl.searchParams.get('exclude') || '').trim();
+    const durationSec = Number(reqUrl.searchParams.get('durationSec') || 0);
     const excludeIds = excludeRaw ? excludeRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
     if (!q) {
       sendJson(res, 400, { error: 'Parameter q wajib diisi.' });
       return;
     }
     try {
-      const items = await findEmbeddableFallbacks(q, excludeIds);
+      const items = await findEmbeddableFallbacks(q, excludeIds, durationSec);
       if (items.length === 0) {
-        sendJson(res, 404, { error: 'Tidak ada sumber alternatif yang tersedia.' });
+        sendJson(res, 404, { error: 'Tidak ada sumber alternatif yang cocok durasinya.' });
         return;
       }
       sendJson(res, 200, { items });
     } catch (err) {
       sendJson(res, 502, {
         error: err instanceof Error ? err.message : 'Gagal mencari sumber alternatif.',
+      });
+    }
+    return;
+  }
+
+  if (reqUrl.pathname === '/api/lyrics/fetch') {
+    try {
+      const body = req.method === 'POST' ? await readJsonBody(req, 64 * 1024) : {};
+      const artist = String(body.artist ?? reqUrl.searchParams.get('artist') ?? '').trim();
+      const title = String(body.title ?? reqUrl.searchParams.get('title') ?? '').trim();
+      const album = String(body.album ?? reqUrl.searchParams.get('album') ?? '').trim();
+      const durationSec = Number(body.durationSec ?? reqUrl.searchParams.get('durationSec') ?? 0);
+      if (!title) {
+        sendJson(res, 400, { error: 'Judul lagu wajib diisi.' });
+        return;
+      }
+      const result = await fetchWaterfallLyrics({ artist, title, album, durationSec });
+      sendJson(res, 200, result);
+    } catch (err) {
+      sendJson(res, 502, {
+        error: err instanceof Error ? err.message : 'Gagal menarik lirik multi-provider.',
       });
     }
     return;
@@ -2357,24 +2545,61 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 400, { error: 'ID stream tidak valid.' });
       return;
     }
-    void ensureStreamCached(videoId).catch(() => {});
+    void resolveAudioUrl(videoId)
+      .then((entry) =>
+        fetch(entry.url, {
+          headers: { Range: 'bytes=0-65535', 'User-Agent': entry.ua || VISIONOS_UA },
+          signal: AbortSignal.timeout(4000),
+        }).then((r) => r.body?.cancel().catch(() => {}))
+      )
+      .catch(() => ensureStreamCached(videoId).catch(() => {}));
     sendJson(res, 200, { ok: true, queuing: videoId });
     return;
   }
 
   if (reqUrl.pathname === '/api/yt/stream') {
     const videoId = (reqUrl.searchParams.get('id') || '').trim();
+    const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
     if (!VIDEO_ID_RE.test(videoId)) {
       sendJson(res, 400, { error: 'ID stream tidak valid.' });
       return;
     }
 
-    const cachedEntry = getCachedStreamEntry(videoId);
+    const cachedEntry = !forceRefresh ? getCachedStreamEntry(videoId) : null;
     if (cachedEntry) {
       serveLocalFileWithRange(req, res, cachedEntry.path, cachedEntry.mimeType);
       return;
     }
 
+    // Tier 1: Direct InnerTube (VISIONOS / ANDROID_VR) full-file HTTP 206 byte proxy (~250ms TTFB + instant seek)
+    try {
+      const resolved = await resolveAudioUrl(videoId, { force: forceRefresh });
+      const boundedRange = buildBoundedRangeHeader(req.headers.range, resolved.totalBytes);
+      const upstream = await fetch(resolved.url, {
+        headers: {
+          Range: boundedRange,
+          'User-Agent': resolved.ua || VISIONOS_UA,
+        },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (upstream.ok || upstream.status === 206) {
+        const contentRange = upstream.headers.get('content-range');
+        if (contentRange) {
+          const totalMatch = /\/(\d+)$/.exec(contentRange);
+          if (totalMatch) {
+            resolved.totalBytes = Number.parseInt(totalMatch[1], 10);
+          }
+        }
+        streamResponse(upstream, resolved.mimeType, res);
+        return;
+      }
+      upstream.body?.cancel().catch(() => {});
+      streamCache.delete(videoId);
+    } catch {
+      streamCache.delete(videoId);
+    }
+
+    // Tier 2: yt-dlp -> ffmpeg live MP3 pipe / disk cache on exact videoId
     const rangeHeader = String(req.headers.range || '').trim();
     const isInitialByteRequest = !rangeHeader || rangeHeader.startsWith('bytes=0-');
 
@@ -2384,7 +2609,7 @@ const server = http.createServer(async (req, res) => {
           await streamLiveMp3AndCache(videoId, req, res);
           return;
         } catch {
-          // Fall through cleanly to full cache or InnerTube progressive fallback
+          // Fall through to full cache
         }
       }
 
@@ -2514,4 +2739,6 @@ server.on('error', (err) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`ALUN desktop server listening on http://${HOST}:${PORT} (Download dir: ${DOWNLOAD_DIR})`);
+  // Pre-warm anonymous visitor token in background so the very first track hits fast VISIONOS CDN immediately
+  void getAnonymousVisitorData().catch(() => {});
 });

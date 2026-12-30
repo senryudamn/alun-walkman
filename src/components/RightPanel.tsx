@@ -1988,7 +1988,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   <span>
                     {t.settingsPanel.currentVersionLabel}{' '}
                     <strong className="mono">
-                      v{updateInfo?.currentVersion || capabilities?.version || '0.6.0'}
+                      v{updateInfo?.currentVersion || capabilities?.version || '0.7.0'}
                     </strong>
                   </span>
                   {updateInfo && (

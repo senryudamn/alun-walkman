@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   detectPlaylistSource,
+  filterDurationGuardedCandidates,
   parseBulkTrackLines,
   parsePlaylistFileContent,
   rankOfficialCatalogItems,
@@ -57,5 +58,14 @@ describe('catalogRanker', () => {
     const json = parsePlaylistFileContent('export.json', JSON.stringify({ playlists: [{ name: 'Indie', items: [{ track: { trackName: 'Evaluasi', artistName: 'Hindia' } }] }] }));
     expect(json[0].title).toBe('Indie');
     expect(json[0].queries).toEqual(['Hindia - Evaluasi']);
+  });
+
+  it('rejects unrelated fallback candidates that exceed duration delta guard', () => {
+    const mock = [
+      { videoId: 'bad1', title: 'Kanadeai Nightcore', artist: 'Someone', durationSec: 373 },
+      { videoId: 'ok1', title: 'カナデアイ', artist: 'ITOWOKASHI', durationSec: 236 },
+    ];
+    const safe = filterDurationGuardedCandidates(mock, 'ITOWOKASHI カナデアイ', 234, 8);
+    expect(safe.map((s) => s.videoId)).toEqual(['ok1']);
   });
 });

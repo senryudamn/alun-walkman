@@ -123,6 +123,7 @@ export class AlunAudioEngine {
   private convolver: ConvolverNode | null = null;
   private masterGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
+  private recordDest: MediaStreamAudioDestinationNode | null = null;
   private crackleGain: GainNode | null = null;
   private crackleSource: AudioBufferSourceNode | null = null;
   private rainGain: GainNode | null = null;
@@ -140,6 +141,7 @@ export class AlunAudioEngine {
   private playbackMode: 'audio-element' | 'yt-iframe' = 'audio-element';
   private ytFallbackAttempted = false;
   private desiredAutoplay = false;
+  private exactStreamRetried = false;
   private disposed = false;
   private loadGen = 0;
 
@@ -215,6 +217,15 @@ export class AlunAudioEngine {
     this.audioEl.addEventListener('error', () => {
       this.callbacks.onBufferingChange?.(false);
       if (!this.activeTrack || this.playbackMode !== 'audio-element' || !this.audioEl.getAttribute('src')) return;
+      if (this.activeTrack.source === 'youtube' && !this.exactStreamRetried) {
+        this.exactStreamRetried = true;
+        const vid = this.activeTrack.youtubeId ?? this.activeTrack.id.replace(/^yt-/, '');
+        const base = getApiBaseUrl();
+        this.audioEl.src = `${base}/api/yt/stream?id=${encodeURIComponent(vid)}&refresh=1`;
+        this.audioEl.load();
+        if (this.desiredAutoplay) void this.play(this.loadGen);
+        return;
+      }
       if (this.activeTrack.source === 'youtube' && !this.ytFallbackAttempted) {
         void this.fallbackToYtIframe(this.activeTrack, this.desiredAutoplay);
         return;
@@ -325,12 +336,25 @@ export class AlunAudioEngine {
 
     this.masterGain.connect(this.analyser);
     this.analyser.connect(ctx.destination);
+    if (typeof ctx.createMediaStreamDestination === 'function') {
+      this.recordDest = ctx.createMediaStreamDestination();
+      this.masterGain.connect(this.recordDest);
+    }
 
     this.mediaSource = ctx.createMediaElementSource(this.audioEl);
     this.mediaSource.connect(this.preGain);
 
     this.applyEffects(this.effects);
     return ctx;
+  }
+
+  getRecordStream(): MediaStream | null {
+    try {
+      this.ensureContext();
+      return this.recordDest?.stream ?? null;
+    } catch {
+      return null;
+    }
   }
 
   private applyYtAudioSettings() {
@@ -833,6 +857,7 @@ export class AlunAudioEngine {
     }
     this.activeTrack = track;
     this.ytFallbackAttempted = false;
+    this.exactStreamRetried = false;
     this.desiredAutoplay = autoplay;
     if (!track) {
       this.playbackMode = 'audio-element';
@@ -855,10 +880,16 @@ export class AlunAudioEngine {
               : undefined
         : undefined;
 
+    const isLocalHost =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === '127.0.0.1' ||
+        window.location.hostname === 'localhost' ||
+        window.location.protocol === 'file:');
+
     const preferDirectStream =
       track.source === 'youtube' &&
       Boolean(resolvedYoutubeStreamUrl) &&
-      (window.location.protocol === 'file:' ||
+      (isLocalHost ||
         Boolean((window as unknown as { alunDesktop?: { isDesktop?: boolean } }).alunDesktop?.isDesktop));
 
     if (track.source === 'youtube' && !preferDirectStream) {

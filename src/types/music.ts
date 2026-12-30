@@ -12,9 +12,25 @@ export type CassetteSkinId =
 
 export type RackViewMode = 'spine' | 'grid' | '3d';
 
+export interface LyricWord {
+  timeMs: number;
+  durationMs: number;
+  text: string;
+}
+
 export interface LyricLine {
   timeMs: number;
+  durationMs?: number;
   text: string;
+  words?: LyricWord[];
+}
+
+export interface LyricsCandidate {
+  provider: string;
+  providerLabel: string;
+  syncType: 'word' | 'line' | 'plain';
+  lines: LyricLine[];
+  raw?: string;
 }
 
 export interface SynthRecipe {
@@ -59,6 +75,9 @@ export interface Track {
     accent: string;
   };
   lyrics: LyricLine[];
+  lyricsProvider?: string;
+  lyricsSyncType?: 'word' | 'line' | 'plain';
+  lyricsOffsetMs?: number;
   synth?: SynthRecipe;
   note?: string;
 }

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
 import { formatTime } from '../services/lrc';
+import { findFallbackCandidates } from '../services/online';
 import type { ImportedPlaylist, Track } from '../types/music';
 import {
   AlbumIcon,
@@ -42,6 +43,8 @@ interface SongActionSheetProps {
   onEditMetadata: (trackId: string, nextTitle: string, nextArtist: string) => void;
   onViewArtist: (track: Track) => void;
   onViewAlbum: (track: Track) => void;
+  onOpenShareModal: (track: Track) => void;
+  onSwitchAudioSource: (track: Track, newSourceTrack: Track) => void;
 }
 
 export const SongActionSheet: React.FC<SongActionSheetProps> = ({
@@ -67,20 +70,26 @@ export const SongActionSheet: React.FC<SongActionSheetProps> = ({
   onEditMetadata,
   onViewArtist,
   onViewAlbum,
+  onOpenShareModal,
+  onSwitchAudioSource,
 }) => {
   const { locale } = useI18n();
-  const [subMode, setSubMode] = useState<'none' | 'playlist' | 'edit' | 'details'>('none');
+  const [subMode, setSubMode] = useState<'none' | 'playlist' | 'edit' | 'details' | 'sources'>('none');
   const [newPlTitle, setNewPlTitle] = useState('');
   const [editTitle, setEditTitle] = useState('');
   const [editArtist, setEditArtist] = useState('');
-  const [shareCopied, setShareCopied] = useState(false);
+  const [altSources, setAltSources] = useState<Track[]>([]);
+  const [altLoading, setAltLoading] = useState(false);
+  const [altError, setAltError] = useState<string | null>(null);
 
   useEffect(() => {
     setSubMode('none');
     setNewPlTitle('');
     setEditTitle(track?.title || '');
     setEditArtist(track?.artist || '');
-    setShareCopied(false);
+    setAltSources([]);
+    setAltLoading(false);
+    setAltError(null);
   }, [track?.id, track?.title, track?.artist]);
 
   useEffect(() => {
@@ -95,17 +104,28 @@ export const SongActionSheet: React.FC<SongActionSheetProps> = ({
   if (!track) return null;
 
   const isId = locale === 'id';
-  const shareUrl = track.youtubeId
-    ? `https://music.youtube.com/watch?v=${track.youtubeId}`
-    : `${track.artist} - ${track.title}`;
 
-  const handleShare = async () => {
+  const handleLoadAltSources = async () => {
+    if (subMode === 'sources') {
+      setSubMode('none');
+      return;
+    }
+    setSubMode('sources');
+    setAltLoading(true);
+    setAltError(null);
     try {
-      await navigator.clipboard.writeText(`${track.title} — ${track.artist}\n${shareUrl}`);
-      setShareCopied(true);
-      window.setTimeout(() => setShareCopied(false), 1800);
-    } catch {
-      // Clipboard blocked
+      const exclude = track.youtubeId ? [track.youtubeId] : [];
+      const list = await findFallbackCandidates(
+        track.title,
+        track.artist,
+        exclude,
+        track.durationSec || 0
+      );
+      setAltSources(list);
+    } catch (err) {
+      setAltError(err instanceof Error ? err.message : 'Gagal memuat alternatif audio.');
+    } finally {
+      setAltLoading(false);
     }
   };
 
@@ -169,9 +189,16 @@ export const SongActionSheet: React.FC<SongActionSheetProps> = ({
             <span>{isId ? 'Tambah ke playlist' : 'Add to playlist'}</span>
           </button>
 
-          <button type="button" className="song-sheet-tri-btn" onClick={() => void handleShare()}>
+          <button
+            type="button"
+            className="song-sheet-tri-btn"
+            onClick={() => {
+              onOpenShareModal(track);
+              onClose();
+            }}
+          >
             <ShareIcon size={18} />
-            <span>{shareCopied ? (isId ? 'Tersalin!' : 'Copied!') : isId ? 'Bagikan' : 'Share'}</span>
+            <span>{isId ? 'Bagikan Lirik' : 'Share Lyric Card'}</span>
           </button>
         </div>
 
@@ -445,6 +472,66 @@ export const SongActionSheet: React.FC<SongActionSheetProps> = ({
               <small>{track.source.toUpperCase()} · {track.youtubeId || track.downloadedFileName || track.id}</small>
             </span>
           </button>
+
+          {track.source === 'youtube' && (
+            <button
+              type="button"
+              className="song-sheet-row"
+              onClick={() => void handleLoadAltSources()}
+            >
+              <RadioIcon size={16} />
+              <span className="song-sheet-row-col">
+                <span>
+                  {isId ? 'Salah lagu? Pilih sumber audio lain' : 'Wrong audio? Switch source'}
+                </span>
+                <small>
+                  {isId
+                    ? `Cari versi resmi berdurasi ±${formatTime(track.durationSec)}`
+                    : `Find verified alternatives around ${formatTime(track.durationSec)}`}
+                </small>
+              </span>
+            </button>
+          )}
+
+          {subMode === 'sources' && (
+            <div className="song-sheet-subbox">
+              {altLoading && (
+                <div className="mono" style={{ fontSize: '0.74rem', color: 'var(--ink-muted)' }}>
+                  {isId ? 'Mencari sumber audio resmi yang cocok...' : 'Searching matching official sources...'}
+                </div>
+              )}
+              {altError && (
+                <div style={{ fontSize: '0.76rem', color: 'var(--danger)' }}>{altError}</div>
+              )}
+              {!altLoading && !altError && altSources.length === 0 && (
+                <div style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
+                  {isId
+                    ? 'Tidak ada sumber alternatif dengan durasi yang cocok (±8 dtk).'
+                    : 'No matching duration alternatives found (±8s).'}
+                </div>
+              )}
+              {!altLoading && altSources.length > 0 && (
+                <div className="song-sheet-source-list">
+                  {altSources.map((cand) => (
+                    <button
+                      key={cand.id}
+                      type="button"
+                      className="song-sheet-source-item"
+                      onClick={() => {
+                        onSwitchAudioSource(track, cand);
+                        onClose();
+                      }}
+                    >
+                      <span className="song-sheet-source-title">{cand.title}</span>
+                      <span className="mono song-sheet-source-meta">
+                        {cand.artist} · {formatTime(cand.durationSec)} · {cand.youtubeId}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {subMode === 'details' && (
             <div className="song-sheet-subbox mono" style={{ fontSize: '0.72rem', color: 'var(--ink-muted)' }}>

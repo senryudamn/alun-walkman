@@ -110,6 +110,38 @@ export function rankOfficialCatalogItems(items, query, source = 'ytmusic') {
   return scored.map(({ _score, _idx, _source, ...clean }) => clean);
 }
 
+/**
+ * Duration-guarded candidate filter (inspired by Auralis AudioVersionPreference / TrackMetadataGuard):
+ * Prevents a blocked or missing track from silently switching to an unrelated remix, live,
+ * or 6-minute cover video with a completely different length.
+ */
+export function filterDurationGuardedCandidates(
+  items,
+  query,
+  expectedDurationSec = 0,
+  maxDeltaSec = 8
+) {
+  const ranked = rankOfficialCatalogItems(items, query, 'ytdlp');
+  const qTokens = String(query || '')
+    .toLowerCase()
+    .split(/[^a-z0-9\p{L}]+/u)
+    .filter((w) => w.length >= 2 && w !== 'official' && w !== 'audio');
+
+  const durationMatched =
+    expectedDurationSec && expectedDurationSec > 0
+      ? ranked.filter((item) => {
+          const dur = Number(item?.durationSec || 0);
+          return dur > 0 && Math.abs(dur - expectedDurationSec) <= maxDeltaSec;
+        })
+      : ranked;
+
+  if (qTokens.length === 0) return durationMatched;
+  return durationMatched.filter((item) => {
+    const hay = `${item?.title || ''} ${item?.artist || ''}`.toLowerCase();
+    return qTokens.some((tok) => hay.includes(tok));
+  });
+}
+
 export function detectPlaylistSource(input) {
   const raw = String(input || '').trim();
   if (!raw) return { kind: 'empty' };

@@ -1,5 +1,5 @@
 import { SKIN_ORDER } from '../audio/cassetteSkins';
-import type { AlbumDetail, AppUpdateInfo, ArtistDetail, LyricLine, Track } from '../types/music';
+import type { AlbumDetail, AppUpdateInfo, ArtistDetail, LyricLine, LyricsCandidate, Track } from '../types/music';
 import { parseLrc, plainTextToLyrics } from './lrc';
 
 interface YtSearchItem {
@@ -127,7 +127,8 @@ export async function searchCatalogTracks(query: string, signal?: AbortSignal): 
 export async function findFallbackCandidates(
   title: string,
   artist: string,
-  excludeVideoIds: string[]
+  excludeVideoIds: string[],
+  expectedDurationSec = 0
 ): Promise<Track[]> {
   const q = `${artist} ${title}`.trim();
   if (!q) return [];
@@ -136,6 +137,9 @@ export async function findFallbackCandidates(
   const params = new URLSearchParams({ q });
   if (excludeVideoIds.length > 0) {
     params.set('exclude', excludeVideoIds.join(','));
+  }
+  if (expectedDurationSec > 0) {
+    params.set('durationSec', String(Math.round(expectedDurationSec)));
   }
 
   const res = await fetchBackend(`/api/yt/fallback?${params.toString()}`);
@@ -146,6 +150,59 @@ export async function findFallbackCandidates(
   return items
     .filter((item) => Boolean(item.videoId))
     .map((item, idx) => mapServerItemToTrack(item, idx, base));
+}
+
+export async function fetchMultiProviderLyrics(params: {
+  artist: string;
+  title: string;
+  album?: string;
+  durationSec?: number;
+  signal?: AbortSignal;
+}): Promise<{ best: LyricsCandidate | null; candidates: LyricsCandidate[] }> {
+  if (!params.title.trim()) return { best: null, candidates: [] };
+  try {
+    const res = await fetchBackend('/api/lyrics/fetch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        artist: params.artist,
+        title: params.title,
+        album: params.album || '',
+        durationSec: params.durationSec || 0,
+      }),
+      signal: params.signal,
+    });
+    if (res.ok) {
+      const body = (await res.json()) as {
+        best?: LyricsCandidate | null;
+        candidates?: LyricsCandidate[];
+      };
+      const candidates = Array.isArray(body.candidates) ? body.candidates : [];
+      if (candidates.length > 0 || body.best) {
+        return {
+          best: body.best ?? candidates[0] ?? null,
+          candidates,
+        };
+      }
+    }
+  } catch (err) {
+    if ((err as Error).name === 'AbortError') throw err;
+  }
+
+  const lrclibFallback = await fetchSyncedLyrics(params.artist, params.title, params.signal).catch(
+    () => null
+  );
+  if (lrclibFallback) {
+    const cand: LyricsCandidate = {
+      provider: 'lrclib',
+      providerLabel: lrclibFallback.synced ? 'LRCLIB (Line)' : 'LRCLIB (Plain)',
+      syncType: lrclibFallback.synced ? 'line' : 'plain',
+      lines: lrclibFallback.lines,
+      raw: lrclibFallback.raw,
+    };
+    return { best: cand, candidates: [cand] };
+  }
+  return { best: null, candidates: [] };
 }
 
 interface LrcLibResponse {

@@ -3,7 +3,7 @@ import type { AlunAudioEngine } from '../audio/engine';
 import { useI18n } from '../i18n/I18nContext';
 import { formatTime } from '../services/lrc';
 import { romanizeLyricsBatch } from '../services/online';
-import type { Track } from '../types/music';
+import type { LyricsCandidate, Track } from '../types/music';
 
 interface StageLyricsDeckProps {
   track: Track;
@@ -13,8 +13,13 @@ interface StageLyricsDeckProps {
   activeLyricIdx: number;
   lyricsLoading: boolean;
   lyricsStatusMessage: string | null;
+  lyricsOffsetMs: number;
+  lyricsCandidates: LyricsCandidate[];
   engineRef: React.MutableRefObject<AlunAudioEngine | null>;
   onSeek: (sec: number) => void;
+  onChangeOffset: (nextOffsetMs: number) => void;
+  onSelectProvider: (candidate: LyricsCandidate) => void;
+  onOpenShareModal: () => void;
   onFetchLyrics: () => void;
   onOpenLyricsPanel: () => void;
 }
@@ -29,8 +34,13 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
   activeLyricIdx,
   lyricsLoading,
   lyricsStatusMessage,
+  lyricsOffsetMs,
+  lyricsCandidates,
   engineRef,
   onSeek,
+  onChangeOffset,
+  onSelectProvider,
+  onOpenShareModal,
   onFetchLyrics,
   onOpenLyricsPanel,
 }) => {
@@ -38,6 +48,8 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const activeRowRef = useRef<HTMLButtonElement | null>(null);
   const [eqLevels, setEqLevels] = useState<number[]>(() => new Array(BAR_COUNT).fill(0.14));
+  const [liveClockMs, setLiveClockMs] = useState(() => currentTimeSec * 1000 + lyricsOffsetMs);
+  const [audioPulse, setAudioPulse] = useState(0);
   const [showRomanized, setShowRomanized] = useState(false);
   const [showTranslated, setShowTranslated] = useState(false);
   const [assistLoading, setAssistLoading] = useState(false);
@@ -53,6 +65,13 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
     setShowTranslated(false);
     setAssistData(null);
   }, [track.id]);
+
+  // Keep smooth interpolation anchor when currentTimeSec or offset updates
+  const syncAnchorRef = useRef({ baseTimeMs: currentTimeSec * 1000, atPerf: performance.now() });
+  useEffect(() => {
+    syncAnchorRef.current = { baseTimeMs: currentTimeSec * 1000, atPerf: performance.now() };
+    setLiveClockMs(currentTimeSec * 1000 + lyricsOffsetMs);
+  }, [currentTimeSec, lyricsOffsetMs]);
 
   const ensureLyricsAssist = async () => {
     if (
@@ -91,16 +110,24 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
   useEffect(() => {
     if (!isPlaying) {
       setEqLevels(new Array(BAR_COUNT).fill(0.14));
+      setAudioPulse(0);
       return;
     }
     let rafId = 0;
-    let lastTick = 0;
+    let lastEqTick = 0;
+    const hasWordTiming = (track.lyrics ?? []).some((l) => Array.isArray(l.words) && l.words.length > 0);
 
     const tick = (now: number) => {
-      if (now - lastTick >= 75) {
-        lastTick = now;
+      if (hasWordTiming) {
+        const elapsed = now - syncAnchorRef.current.atPerf;
+        setLiveClockMs(syncAnchorRef.current.baseTimeMs + elapsed + lyricsOffsetMs);
+      }
+
+      if (now - lastEqTick >= 70) {
+        lastEqTick = now;
         const engine = engineRef.current;
         const data = engine?.getVisualizerData();
+        setAudioPulse(data?.peak ?? 0);
         const next: number[] = [];
         let hasLiveSignal = false;
         if (data?.freq) {
@@ -112,11 +139,9 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
           }
         }
         if (!hasLiveSignal) {
-          // Subtle tape cadence pulse when playing via external iframe fallback
           const phase = now * 0.0045;
           for (let i = 0; i < BAR_COUNT; i += 1) {
-            const wave = 0.22 + 0.36 * Math.abs(Math.sin(phase + i * 0.58));
-            next.push(wave);
+            next.push(0.22 + 0.36 * Math.abs(Math.sin(phase + i * 0.58)));
           }
         }
         setEqLevels(next);
@@ -125,7 +150,7 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlaying, engineRef]);
+  }, [isPlaying, engineRef, track.lyrics, lyricsOffsetMs]);
 
   const lyrics = track.lyrics ?? [];
   const hasTimedLines = lyrics.some((l) => l.timeMs > 0);
@@ -138,7 +163,7 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
     const startSec = currentLine.timeMs / 1000;
     const endSec = nextLine ? nextLine.timeMs / 1000 : Math.max(durationSec || startSec + 4, startSec + 4);
     const span = Math.max(0.8, endSec - startSec);
-    lineProgress = Math.max(0, Math.min(1, (currentTimeSec - startSec) / span));
+    lineProgress = Math.max(0, Math.min(1, (liveClockMs / 1000 - startSec) / span));
   }
 
   return (
@@ -148,6 +173,7 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
       aria-label={t.stage.lyricsLabel}
       style={{
         ['--lyric-accent' as string]: track.palette?.accent || '#d86a3b',
+        ['--lyric-glow' as string]: (0.12 + audioPulse * 0.32).toFixed(2),
       }}
     >
       {track.coverUrl && (
@@ -172,7 +198,7 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
           <div style={{ minWidth: 0 }}>
             <div className="stage-lyrics-title">{track.title}</div>
             <div className="stage-lyrics-artist">
-              {track.artist} · {track.sideLabel || 'SIDE A'}
+              {track.artist} · {track.lyricsProvider ? track.lyricsProvider.toUpperCase() : track.sideLabel || 'SIDE A'}
             </div>
           </div>
         </div>
@@ -186,10 +212,6 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
                 style={{ transform: `scaleY(${lvl.toFixed(2)})` }}
               />
             ))}
-          </div>
-          <div className="stage-lyrics-reels" aria-hidden="true">
-            <span className={`mini-reel-dot ${isPlaying ? 'is-spinning' : ''}`} />
-            <span className={`mini-reel-dot ${isPlaying ? 'is-spinning' : ''}`} />
           </div>
           {lyrics.length > 0 && (
             <>
@@ -219,11 +241,21 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
               >
                 {locale === 'id' ? 'Terjemah' : 'Translate'}
               </button>
-              <span className="mono stage-lyrics-count">
-                {String(Math.max(1, activeLyricIdx + 1)).padStart(2, '0')}/
-                {String(lyrics.length).padStart(2, '0')}
-              </span>
             </>
+          )}
+          <button
+            type="button"
+            className="chip-btn"
+            onClick={onOpenShareModal}
+            title={locale === 'id' ? 'Bagikan kartu/klip lirik' : 'Share lyric card or clip'}
+          >
+            {locale === 'id' ? 'Bagikan' : 'Share'}
+          </button>
+          {lyrics.length > 0 && (
+            <span className="mono stage-lyrics-count">
+              {String(Math.max(1, activeLyricIdx + 1)).padStart(2, '0')}/
+              {String(lyrics.length).padStart(2, '0')}
+            </span>
           )}
         </div>
       </div>
@@ -244,6 +276,8 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
                   : 'is-upcoming';
 
             const lineSec = line.timeMs / 1000;
+            const words = Array.isArray(line.words) ? line.words : [];
+
             return (
               <button
                 key={`${line.timeMs}-${idx}`}
@@ -252,7 +286,7 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
                 className={`stage-lyric-line ${toneClass}`}
                 onClick={() => {
                   if (hasTimedLines || lineSec > 0) {
-                    onSeek(lineSec);
+                    onSeek(Math.max(0, lineSec - lyricsOffsetMs / 1000));
                   }
                 }}
                 title={
@@ -268,7 +302,26 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
                 )}
                 <span className="stage-lyric-copy-wrap">
                   <span className="stage-lyric-copy">
-                    {line.text || '♪'}
+                    {isActive && words.length > 0
+                      ? words.map((w, wi) => {
+                          const wPassed = liveClockMs >= w.timeMs;
+                          const wProgress = Math.max(
+                            0,
+                            Math.min(1, (liveClockMs - w.timeMs) / Math.max(120, w.durationMs))
+                          );
+                          return (
+                            <span
+                              key={`${wi}-${w.timeMs}`}
+                              className={`lyric-word ${wPassed ? 'is-lit' : ''}`}
+                              style={{
+                                opacity: wPassed ? 0.55 + wProgress * 0.45 : 0.42,
+                              }}
+                            >
+                              {w.text}
+                            </span>
+                          );
+                        })
+                      : line.text || '♪'}
                     {isActive && hasTimedLines && (
                       <span
                         className="stage-lyric-sweep"
@@ -306,20 +359,58 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
               <button type="button" className="btn" onClick={onOpenLyricsPanel}>
                 {t.lyricsPanel.editText}
               </button>
+              <button type="button" className="btn" onClick={onOpenShareModal}>
+                {locale === 'id' ? 'Bagikan Kaset' : 'Share Card'}
+              </button>
             </div>
           )}
         </div>
       )}
 
-      {/* Subtle Footer Calibration Rule */}
+      {/* Subtle Footer Calibration Rule: Sync Offset & Multi-Provider Switcher */}
       <div className="stage-lyrics-foot mono">
-        <span>
-          {hasTimedLines
-            ? locale === 'id'
-              ? 'KLIK BARIS UNTUK LOMPAT WAKTU'
-              : 'CLICK ANY VERSE TO SEEK TAPE'
-            : 'J-CARD LINER DISPLAY'}
-        </span>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span>SYNC:</span>
+          <button
+            type="button"
+            className="chip-btn"
+            style={{ minHeight: 20, padding: '0 6px', fontSize: '0.62rem' }}
+            onClick={() => onChangeOffset(lyricsOffsetMs - 250)}
+          >
+            -0.25s
+          </button>
+          <span>{(lyricsOffsetMs / 1000).toFixed(2)}s</span>
+          <button
+            type="button"
+            className="chip-btn"
+            style={{ minHeight: 20, padding: '0 6px', fontSize: '0.62rem' }}
+            onClick={() => onChangeOffset(lyricsOffsetMs + 250)}
+          >
+            +0.25s
+          </button>
+          {lyricsOffsetMs !== 0 && (
+            <button
+              type="button"
+              className="chip-btn"
+              style={{ minHeight: 20, padding: '0 6px', fontSize: '0.62rem' }}
+              onClick={() => onChangeOffset(0)}
+            >
+              Reset
+            </button>
+          )}
+          {lyricsCandidates.length > 1 &&
+            lyricsCandidates.map((cand) => (
+              <button
+                key={cand.provider}
+                type="button"
+                className={`chip-btn ${track.lyricsProvider === cand.provider ? 'active' : ''}`}
+                style={{ minHeight: 20, padding: '0 6px', fontSize: '0.62rem' }}
+                onClick={() => onSelectProvider(cand)}
+              >
+                {cand.providerLabel}
+              </button>
+            ))}
+        </div>
         <span>
           {formatTime(currentTimeSec)} / {formatTime(durationSec)}
         </span>

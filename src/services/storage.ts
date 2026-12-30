@@ -31,6 +31,8 @@ const KEY_BLOCKED_ARTISTS = 'alun.blockedArtists.v1';
 const KEY_SPEED_DIAL = 'alun.speedDial.v1';
 const KEY_CONTENT_FILTER = 'alun.contentFilter.v1';
 const KEY_TRACK_OVERRIDES = 'alun.trackOverrides.v1';
+const KEY_LYRICS_OFFSETS = 'alun.lyricsOffsets.v1';
+const KEY_AUDIO_SOURCE_SWAPS = 'alun.audioSourceSwaps.v1';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -400,5 +402,41 @@ export function loadTrackOverrides(): Record<string, { title: string; artist: st
 export function saveTrackOverrides(map: Record<string, { title: string; artist: string }>) {
   try {
     localStorage.setItem(KEY_TRACK_OVERRIDES, JSON.stringify(map));
+  } catch {}
+}
+
+export function loadLyricsOffsets(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(KEY_LYRICS_OFFSETS);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveLyricsOffset(trackId: string, offsetMs: number) {
+  try {
+    const map = loadLyricsOffsets();
+    map[trackId] = offsetMs;
+    localStorage.setItem(KEY_LYRICS_OFFSETS, JSON.stringify(map));
+  } catch {}
+}
+
+export function loadAudioSourceSwaps(): Record<string, { youtubeId: string; durationSec?: number }> {
+  try {
+    const raw = localStorage.getItem(KEY_AUDIO_SOURCE_SWAPS);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveAudioSourceSwap(trackId: string, youtubeId: string, durationSec?: number) {
+  try {
+    const map = loadAudioSourceSwaps();
+    map[trackId] = { youtubeId, durationSec };
+    localStorage.setItem(KEY_AUDIO_SOURCE_SWAPS, JSON.stringify(map));
   } catch {}
 }

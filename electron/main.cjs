@@ -61,17 +61,31 @@ function tryConnectDiscord() {
 }
 
 function updateDiscordActivity(trackState) {
-  if (!discordHandshakeDone || !discordPipe || discordPipe.destroyed) return;
+  if (!discordHandshakeDone || !discordPipe || discordPipe.destroyed) {
+    tryConnectDiscord();
+    return;
+  }
   try {
+    const startSec = Math.max(0, Math.floor(Number(trackState.currentTimeSec || 0)));
+    const totalSec = Math.max(0, Math.floor(Number(trackState.durationSec || 0)));
+    const nowEpoch = Math.floor(Date.now() / 1000);
+    const timestamps =
+      trackState.isPlaying && totalSec > startSec
+        ? {
+            start: nowEpoch - startSec,
+            end: nowEpoch + (totalSec - startSec),
+          }
+        : undefined;
     sendDiscordFrame(1, {
       cmd: 'SET_ACTIVITY',
       args: {
         pid: process.pid,
         activity: {
-          details: trackState.title || 'ALUN Walkman 3D',
+          details: trackState.title ? `Spinning ${trackState.title}` : 'ALUN Walkman 3D',
           state: trackState.artist
-            ? `${trackState.artist} (${trackState.isPlaying ? 'Memutar' : 'Jeda'})`
-            : 'Dek Kaset Siap',
+            ? `${trackState.artist} · ${trackState.isPlaying ? 'Side A Active' : 'Paused'}`
+            : 'Cassette Deck Ready',
+          ...(timestamps ? { timestamps } : {}),
           assets: {
             large_text: 'ALUN Walkman & Mixtape 3D',
           },

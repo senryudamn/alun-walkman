@@ -20,6 +20,7 @@ import {
   VolumeIcon,
 } from './components/Icons';
 import { CatalogDetailModal } from './components/CatalogDetailModal';
+import { LyricShareModal } from './components/LyricShareModal';
 import { RightPanel } from './components/RightPanel';
 import { SongActionSheet } from './components/SongActionSheet';
 import { StageLyricsDeck } from './components/StageLyricsDeck';
@@ -48,10 +49,9 @@ import {
   downloadTrackOffline,
   fetchAlbumDetail,
   fetchArtistDetail,
+  fetchMultiProviderLyrics,
   fetchPcLocalLibrary,
-  fetchSyncedLyrics,
   fetchTrackRadio,
-  findFallbackCandidates,
   importPlaylistCatalog,
   importPlaylistFile,
   openPcDownloadFolder,
@@ -64,6 +64,7 @@ import {
   getAudioBlob,
   loadAllLyricsMap,
   loadAmbientMix,
+  loadAudioSourceSwaps,
   loadBlockedArtists,
   loadContentFilter,
   loadCustomSkins,
@@ -73,6 +74,7 @@ import {
   loadImportedPlaylists,
   loadLikedTracks,
   loadLocalTracksMeta,
+  loadLyricsOffsets,
   loadMixtapes,
   loadSpeedDial,
   loadTheme,
@@ -83,6 +85,7 @@ import {
   mergeLyricsMap,
   saveAmbientMix,
   saveAudioBlob,
+  saveAudioSourceSwap,
   saveBlockedArtists,
   saveContentFilter,
   saveCustomSkins,
@@ -92,6 +95,7 @@ import {
   saveImportedPlaylists,
   saveLikedTracks,
   saveLocalTracksMeta,
+  saveLyricsOffset,
   saveMixtapes,
   saveSpeedDial,
   saveTheme,
@@ -111,6 +115,8 @@ import type {
   CustomCassetteSkin,
   ImportedPlaylist,
   ListeningEvent,
+  LyricLine,
+  LyricsCandidate,
   MixtapeCollection,
   PanelTab,
   RackViewMode,
@@ -272,6 +278,16 @@ export function App() {
     () => loadTrackOverrides()
   );
   const [actionSheetTrack, setActionSheetTrack] = useState<Track | null>(null);
+  const [shareModalTrack, setShareModalTrack] = useState<Track | null>(null);
+  const [lyricsOffsets, setLyricsOffsets] = useState<Record<string, number>>(() =>
+    loadLyricsOffsets()
+  );
+  const [lyricsCandidatesMap, setLyricsCandidatesMap] = useState<
+    Record<string, LyricsCandidate[]>
+  >({});
+  const [audioSourceSwaps, setAudioSourceSwaps] = useState<
+    Record<string, { youtubeId: string; durationSec?: number }>
+  >(() => loadAudioSourceSwaps());
   const [batchDownloading, setBatchDownloading] = useState(false);
   const [catalogDetail, setCatalogDetail] = useState<{
     loading: boolean;
@@ -344,9 +360,7 @@ export function App() {
   const engineRef = useRef<AlunAudioEngine | null>(null);
   const syncRef = useRef<RoomSyncClient | null>(null);
   const applyingRemoteRef = useRef(false);
-  const triedFallbackIdsRef = useRef<Set<string>>(new Set());
-  const fallbackQueueRef = useRef<Track[]>([]);
-  const fallbackOriginRef = useRef<Track | null>(null);
+  const prewarmedNextIdsRef = useRef<Set<string>>(new Set());
   const playbackList = activeQueue ? activeQueue.tracks : library;
   const libraryRef = useRef(playbackList);
   const currentTrackRef = useRef(currentTrack);
@@ -511,20 +525,30 @@ export function App() {
         return;
       }
 
-      if (track.source === 'youtube') {
-        setExternalTrack(hydrateSavedLyrics(track));
+      const swap = track.source === 'youtube' ? audioSourceSwaps[track.id] : undefined;
+      const effectiveTrack: Track =
+        swap && swap.youtubeId
+          ? {
+              ...track,
+              youtubeId: swap.youtubeId,
+              durationSec: swap.durationSec || track.durationSec,
+            }
+          : track;
+
+      if (effectiveTrack.source === 'youtube') {
+        setExternalTrack(hydrateSavedLyrics(effectiveTrack));
       }
 
       const engine = engineRef.current;
       if (!engine) return;
 
       let resolvedUrl: string | undefined;
-      if (track.source === 'local') {
-        if (track.streamUrl) {
-          resolvedUrl = track.streamUrl;
-        } else if (track.localFileKey) {
+      if (effectiveTrack.source === 'local') {
+        if (effectiveTrack.streamUrl) {
+          resolvedUrl = effectiveTrack.streamUrl;
+        } else if (effectiveTrack.localFileKey) {
           try {
-            const blob = await getAudioBlob(track.localFileKey);
+            const blob = await getAudioBlob(effectiveTrack.localFileKey);
             if (seq !== loadSeqRef.current) return;
             if (!blob) {
               setErrorBanner('File audio lokal tidak ditemukan di penyimpanan browser.');
@@ -544,7 +568,7 @@ export function App() {
       }
 
       if (seq !== loadSeqRef.current) return;
-      await engine.loadTrack(track, resolvedUrl, autoplay);
+      await engine.loadTrack(effectiveTrack, resolvedUrl, autoplay);
       if (seq !== loadSeqRef.current) return;
       if (seekToSec > 0) {
         engine.seek(seekToSec);
@@ -552,21 +576,21 @@ export function App() {
       setIsPlaying(autoplay);
       if (autoplay) {
         setListeningHistory((prev) => {
-          const updated = recordListeningDelta(prev, track, 0, true);
+          const updated = recordListeningDelta(prev, effectiveTrack, 0, true);
           saveListeningHistory(updated);
           return updated;
         });
       }
       if (emitSync) {
         publishRoomUpdate(
-          track,
+          effectiveTrack,
           autoplay,
           seekToSec,
           autoplay ? 'Memutar kaset baru' : 'Mengganti kaset'
         );
       }
     },
-    [publishRoomUpdate]
+    [audioSourceSwaps, publishRoomUpdate]
   );
 
   const handleTrackStep = useCallback(
@@ -629,57 +653,14 @@ export function App() {
         setErrorBanner(msg);
       },
       onEmbedBlocked: (blockedTrack) => {
-        if (blockedTrack.youtubeId) {
-          triedFallbackIdsRef.current.add(blockedTrack.youtubeId);
-        }
-
-        const origin = fallbackOriginRef.current ?? blockedTrack;
-        if (!fallbackOriginRef.current) {
-          fallbackOriginRef.current = blockedTrack;
-        }
-
-        const tryNextFromQueue = () => {
-          const nextCandidate = fallbackQueueRef.current.shift();
-          if (!nextCandidate) {
-            fallbackOriginRef.current = null;
-            setIsPlaying(false);
-            setErrorBanner(
-              `Semua sumber untuk "${origin.title}" dibatasi. Tekan Unduh di katalog untuk memutar versi lokal.`
-            );
-            return;
-          }
-          if (nextCandidate.youtubeId) {
-            triedFallbackIdsRef.current.add(nextCandidate.youtubeId);
-          }
-          const preserved: Track = {
-            ...nextCandidate,
-            coverUrl: origin.coverUrl ?? nextCandidate.coverUrl,
-            cassetteSkin: origin.cassetteSkin ?? nextCandidate.cassetteSkin,
-            sideLabel: origin.sideLabel ?? nextCandidate.sideLabel,
-            title: origin.title,
-            artist: origin.artist,
-          };
-          void loadAndPlayTrack(preserved, true, false);
-        };
-
-        if (fallbackQueueRef.current.length > 0) {
-          tryNextFromQueue();
-          return;
-        }
-
-        setErrorBanner(`Menyiapkan sumber audio alternatif untuk "${origin.title}"...`);
-        void findFallbackCandidates(origin.title, origin.artist, [
-          ...triedFallbackIdsRef.current,
-        ])
-          .then((candidates) => {
-            fallbackQueueRef.current = candidates;
-            tryNextFromQueue();
-          })
-          .catch(() => {
-            fallbackOriginRef.current = null;
-            setIsPlaying(false);
-            setErrorBanner(`Gagal memuat sumber audio alternatif untuk "${origin.title}".`);
-          });
+        // Strict Track Identity: NEVER auto-swap to an unrelated YouTube video.
+        setIsPlaying(false);
+        setIsBuffering(false);
+        setErrorBanner(
+          locale === 'id'
+            ? `"${blockedTrack.title}" dibatasi YouTube Embed & stream langsung. Buka menu (⋮) → "Salah Lagu? Pilih Sumber Audio" atau Unduh MP3.`
+            : `"${blockedTrack.title}" is restricted on embed & direct stream. Open menu (⋮) → "Wrong audio? Switch source" or Download MP3.`
+        );
       },
     });
 
@@ -1190,8 +1171,6 @@ export function App() {
     if (tracks.length === 0) return;
     setActiveQueue({ title, tracks });
     const startTrack = tracks[Math.max(0, Math.min(startIndex, tracks.length - 1))];
-    fallbackOriginRef.current = null;
-    fallbackQueueRef.current = [];
     void loadAndPlayTrack(startTrack, true);
   };
 
@@ -1594,18 +1573,84 @@ export function App() {
     }
   };
 
-  const updateTrackLyrics = (trackId: string, rawInput: string) => {
+  const updateTrackLyrics = (
+    trackId: string,
+    rawInput: string,
+    opts?: { lines?: LyricLine[]; provider?: string; syncType?: 'word' | 'line' | 'plain' }
+  ) => {
     const parsed = parseLrc(rawInput);
-    const nextLyrics = parsed.length > 0 ? parsed : plainTextToLyrics(rawInput);
+    const nextLyrics =
+      opts?.lines && opts.lines.length > 0
+        ? opts.lines
+        : parsed.length > 0
+          ? parsed
+          : plainTextToLyrics(rawInput);
     saveTrackLyrics(trackId, parsed.length > 0 ? rawInput : serializeLrc(nextLyrics));
-    patchTrackEverywhere(trackId, (t) => ({ ...t, lyrics: nextLyrics }));
+    patchTrackEverywhere(trackId, (t) => ({
+      ...t,
+      lyrics: nextLyrics,
+      lyricsProvider: opts?.provider ?? t.lyricsProvider,
+      lyricsSyncType: opts?.syncType ?? t.lyricsSyncType,
+    }));
     setLyricsStatusMessage(`Tersimpan ${nextLyrics.length} baris lirik.`);
   };
 
-  // Auto-fetch synchronized lyrics immediately whenever a track without lyrics is selected
+  const applyLyricsCandidate = (trackId: string, cand: LyricsCandidate) => {
+    updateTrackLyrics(trackId, cand.raw || serializeLrc(cand.lines), {
+      lines: cand.lines,
+      provider: cand.provider,
+      syncType: cand.syncType,
+    });
+    const modeTag =
+      cand.syncType === 'word'
+        ? locale === 'id'
+          ? 'karaoke kata-per-kata'
+          : 'word-by-word sync'
+        : cand.syncType === 'line'
+          ? locale === 'id'
+            ? 'sinkron baris'
+            : 'line synced'
+          : locale === 'id'
+            ? 'teks biasa'
+            : 'plain text';
+    setLyricsStatusMessage(
+      `${cand.providerLabel} · ${modeTag} (${cand.lines.length} baris).`
+    );
+  };
+
+  const handleChangeLyricsOffset = (trackId: string, nextOffsetMs: number) => {
+    const clamped = Math.max(-10000, Math.min(10000, nextOffsetMs));
+    setLyricsOffsets((prev) => ({ ...prev, [trackId]: clamped }));
+    saveLyricsOffset(trackId, clamped);
+  };
+
+  const handleSwitchAudioSource = (origTrack: Track, newSourceTrack: Track) => {
+    if (!newSourceTrack.youtubeId) return;
+    saveAudioSourceSwap(origTrack.id, newSourceTrack.youtubeId, newSourceTrack.durationSec);
+    setAudioSourceSwaps((prev) => ({
+      ...prev,
+      [origTrack.id]: {
+        youtubeId: newSourceTrack.youtubeId!,
+        durationSec: newSourceTrack.durationSec,
+      },
+    }));
+    const updatedTrack: Track = {
+      ...origTrack,
+      youtubeId: newSourceTrack.youtubeId,
+      durationSec: newSourceTrack.durationSec || origTrack.durationSec,
+    };
+    patchTrackEverywhere(origTrack.id, (tr) => ({
+      ...tr,
+      youtubeId: newSourceTrack.youtubeId,
+      durationSec: newSourceTrack.durationSec || tr.durationSec,
+    }));
+    void loadAndPlayTrack(updatedTrack, true);
+  };
+
+  // Auto-fetch synchronized lyrics immediately whenever a track without lyrics (or missing word-sync candidates) is selected
   useEffect(() => {
     const track = currentTrack;
-    if (!track || track.lyrics.length > 0) return;
+    if (!track || (track.lyrics.length > 0 && track.lyricsProvider)) return;
     if (autoFetchedIdsRef.current.has(track.id)) return;
     autoFetchedIdsRef.current.add(track.id);
 
@@ -1614,23 +1659,34 @@ export function App() {
     lyricsAbortRef.current = ctrl;
 
     setLyricsLoading(true);
-    setLyricsStatusMessage(`Menarik lirik sinkron "${track.title}" secara otomatis...`);
+    setLyricsStatusMessage(
+      locale === 'id'
+        ? `Menarik lirik multi-sumber "${track.title}"...`
+        : `Fetching multi-provider lyrics for "${track.title}"...`
+    );
 
-    void fetchSyncedLyrics(track.artist, track.title, ctrl.signal)
-      .then((res) => {
+    void fetchMultiProviderLyrics({
+      artist: track.artist,
+      title: track.title,
+      album: track.album,
+      durationSec: track.durationSec,
+      signal: ctrl.signal,
+    })
+      .then(({ best, candidates }) => {
         if (ctrl.signal.aborted) return;
-        if (!res) {
-          setLyricsStatusMessage(
-            `Lirik "${track.title}" belum tersedia di LRCLIB. Anda bisa impor .lrc manual.`
-          );
+        setLyricsCandidatesMap((prev) => ({ ...prev, [track.id]: candidates }));
+        if (!best) {
+          if (track.lyrics.length === 0) {
+            setLyricsStatusMessage(
+              `Lirik "${track.title}" belum tersedia. Anda bisa impor .lrc manual.`
+            );
+          }
           return;
         }
-        updateTrackLyrics(track.id, res.raw);
-        setLyricsStatusMessage(
-          res.synced
-            ? `Lirik sinkron otomatis dimuat (${res.lines.length} baris).`
-            : `Lirik teks biasa dimuat (${res.lines.length} baris). Gunakan Stamp Waktu bila perlu.`
-        );
+        // Only overwrite user-loaded lyrics if track had none or new candidate has better sync (e.g., word sync)
+        if (track.lyrics.length === 0 || best.syncType === 'word') {
+          applyLyricsCandidate(track.id, best);
+        }
       })
       .catch((err) => {
         if ((err as Error).name === 'AbortError') return;
@@ -1646,26 +1702,70 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTrack?.id]);
 
+  // Metrolist-inspired 15s remaining next-track stream + lyrics prewarm
+  useEffect(() => {
+    if (!isPlaying || !currentTrack || durationSec <= 20) return;
+    if (durationSec - currentTimeSec > 15) return;
+    const list = playbackList;
+    if (list.length < 2) return;
+    const idx = list.findIndex((t) => t.id === currentTrack.id);
+    if (idx < 0) return;
+    const nextTrack = list[(idx + 1) % list.length];
+    if (!nextTrack || nextTrack.id === currentTrack.id) return;
+    if (prewarmedNextIdsRef.current.has(nextTrack.id)) return;
+    prewarmedNextIdsRef.current.add(nextTrack.id);
+
+    if (nextTrack.youtubeId) {
+      const swap = audioSourceSwaps[nextTrack.id];
+      prewarmTrackStream(swap?.youtubeId || nextTrack.youtubeId);
+    }
+    if (nextTrack.lyrics.length === 0) {
+      void fetchMultiProviderLyrics({
+        artist: nextTrack.artist,
+        title: nextTrack.title,
+        album: nextTrack.album,
+        durationSec: nextTrack.durationSec,
+      })
+        .then(({ best, candidates }) => {
+          if (candidates.length > 0) {
+            setLyricsCandidatesMap((prev) => ({ ...prev, [nextTrack.id]: candidates }));
+          }
+          if (best) {
+            saveTrackLyrics(nextTrack.id, best.raw || serializeLrc(best.lines));
+            patchTrackEverywhere(nextTrack.id, (t) => ({
+              ...t,
+              lyrics: best.lines,
+              lyricsProvider: best.provider,
+              lyricsSyncType: best.syncType,
+            }));
+          }
+        })
+        .catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlaying, currentTrack?.id, Math.floor(currentTimeSec), durationSec]);
+
   const handleFetchLyrics = async () => {
     if (!currentTrack) return;
     setLyricsLoading(true);
     setLyricsStatusMessage(null);
     try {
-      const res = await fetchSyncedLyrics(currentTrack.artist, currentTrack.title);
-      if (!res) {
+      const { best, candidates } = await fetchMultiProviderLyrics({
+        artist: currentTrack.artist,
+        title: currentTrack.title,
+        album: currentTrack.album,
+        durationSec: currentTrack.durationSec,
+      });
+      setLyricsCandidatesMap((prev) => ({ ...prev, [currentTrack.id]: candidates }));
+      if (!best) {
         setLyricsStatusMessage(
-          'Lirik tidak ditemukan di LRCLIB. Anda bisa impor file .lrc atau mengetik manual.'
+          'Lirik tidak ditemukan di YouLy+, LRCLIB, maupun NetEase. Anda bisa impor file .lrc.'
         );
         return;
       }
-      updateTrackLyrics(currentTrack.id, res.raw);
-      setLyricsStatusMessage(
-        res.synced
-          ? `Lirik sinkron dimuat dari LRCLIB (${res.lines.length} baris).`
-          : `Lirik teks biasa dimuat dari LRCLIB (${res.lines.length} baris).`
-      );
+      applyLyricsCandidate(currentTrack.id, best);
     } catch {
-      setLyricsStatusMessage('Tidak dapat menjangkau LRCLIB saat ini.');
+      setLyricsStatusMessage('Tidak dapat menjangkau server lirik saat ini.');
     } finally {
       setLyricsLoading(false);
     }
@@ -1680,7 +1780,11 @@ export function App() {
     updateTrackLyrics(currentTrack.id, serializeLrc(sorted));
   };
 
-  const activeLyricIdx = findActiveLyricIndex(currentTrack?.lyrics ?? [], currentTimeSec);
+  const currentLyricsOffsetMs = currentTrack ? lyricsOffsets[currentTrack.id] ?? 0 : 0;
+  const activeLyricIdx = findActiveLyricIndex(
+    currentTrack?.lyrics ?? [],
+    currentTimeSec + currentLyricsOffsetMs / 1000
+  );
   const currentLyric =
     activeLyricIdx >= 0
       ? currentTrack?.lyrics[activeLyricIdx]?.text
@@ -2124,8 +2228,13 @@ export function App() {
                 activeLyricIdx={activeLyricIdx}
                 lyricsLoading={lyricsLoading}
                 lyricsStatusMessage={lyricsStatusMessage}
+                lyricsOffsetMs={currentLyricsOffsetMs}
+                lyricsCandidates={lyricsCandidatesMap[currentTrack.id] ?? []}
                 engineRef={engineRef}
                 onSeek={handleSeek}
+                onChangeOffset={(nextMs) => handleChangeLyricsOffset(currentTrack.id, nextMs)}
+                onSelectProvider={(cand) => applyLyricsCandidate(currentTrack.id, cand)}
+                onOpenShareModal={() => setShareModalTrack(currentTrack)}
                 onFetchLyrics={() => void handleFetchLyrics()}
                 onOpenLyricsPanel={() => openDrawerTab('lyrics')}
               />
@@ -2311,8 +2420,6 @@ export function App() {
         onCheckUpdates={() => void handleCheckUpdates()}
         onSelectTrack={(track) => {
           setActiveQueue(null);
-          fallbackOriginRef.current = null;
-          fallbackQueueRef.current = [];
           void loadAndPlayTrack(track, true);
         }}
         onPlayQueueAll={handlePlayQueueAll}
@@ -2478,6 +2585,18 @@ export function App() {
         onViewAlbum={(tr) =>
           void handleOpenAlbum({ id: tr.albumId, name: tr.album, artist: tr.artist })
         }
+        onOpenShareModal={(tr) => setShareModalTrack(tr)}
+        onSwitchAudioSource={handleSwitchAudioSource}
+      />
+
+      <LyricShareModal
+        track={shareModalTrack}
+        activeLyricIdx={
+          shareModalTrack && shareModalTrack.id === currentTrack?.id ? activeLyricIdx : 0
+        }
+        currentTimeSec={currentTimeSec}
+        engineRef={engineRef}
+        onClose={() => setShareModalTrack(null)}
       />
 
       <CatalogDetailModal
