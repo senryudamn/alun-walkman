@@ -392,14 +392,15 @@ export class AlunAudioEngine {
       // Keep the player visible-in-layer (non-occluded, above app-shell) with subtle
       // 0.01 opacity so Chromium and Android WebView never mute or suspend iframe audio.
       host.style.position = 'fixed';
-      host.style.width = '2px';
-      host.style.height = '2px';
+      host.style.width = '1px';
+      host.style.height = '1px';
       host.style.right = '0px';
       host.style.bottom = '0px';
-      host.style.opacity = '0.005';
+      host.style.opacity = '0.001';
+      host.style.clipPath = 'inset(50%)';
       host.style.overflow = 'hidden';
       host.style.pointerEvents = 'none';
-      host.style.zIndex = '10';
+      host.style.zIndex = '1';
       host.setAttribute('aria-hidden', 'true');
       const mount = document.createElement('div');
       host.appendChild(mount);

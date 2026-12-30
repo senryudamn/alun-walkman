@@ -34,6 +34,7 @@ import {
   CONDITION_PRESETS,
   GENRE_PRESETS,
 } from './recommendations.mjs';
+import { romanizeAndTranslateLines } from './romanizer.mjs';
 
 const require = createRequire(import.meta.url);
 const execFileAsync = promisify(execFile);
@@ -97,7 +98,7 @@ function readAppVersion() {
   } catch {
     // Fallback
   }
-  return '0.5.0';
+  return '0.6.0';
 }
 
 const APP_VERSION = readAppVersion();
@@ -614,27 +615,39 @@ async function searchWithYtDlp(query, limit = 12) {
   return items;
 }
 
+function mapYtmSongToItem(song, fallbackAlbum = 'Rilis Studio') {
+  const videoId = String(song?.videoId || '').trim();
+  if (!videoId) return null;
+  const thumbs = Array.isArray(song?.thumbnails) ? song.thumbnails : [];
+  const rawThumb = thumbs[thumbs.length - 1]?.url || '';
+  const artistObj = Array.isArray(song?.artists) && song.artists.length > 0 ? song.artists[0] : song?.artist;
+  const artistName =
+    Array.isArray(song?.artists) && song.artists.length > 0
+      ? song.artists.map((a) => a?.name).filter(Boolean).join(', ')
+      : song?.artist?.name || 'Artis Katalog';
+  return {
+    videoId,
+    title: sanitizeTrackTitle(song?.name || song?.title || 'Tanpa Judul'),
+    artist: sanitizeArtistName(artistName),
+    artistId: artistObj?.artistId ? String(artistObj.artistId) : undefined,
+    album: song?.album?.name ? String(song.album.name) : fallbackAlbum,
+    albumId: song?.album?.albumId ? String(song.album.albumId) : undefined,
+    durationSec: Number.isFinite(song?.duration) && song.duration > 0 ? Math.round(song.duration) : 210,
+    coverUrl: `/api/yt/thumb?id=${encodeURIComponent(videoId)}${
+      rawThumb ? `&src=${encodeURIComponent(rawThumb)}` : ''
+    }`,
+    isOfficial: true,
+    _source: 'ytmusic',
+  };
+}
+
 async function searchOfficialCatalog(query) {
   let ytMusicItems = [];
   try {
     const yt = await getYtMusic();
     const songs = await yt.searchSongs(query);
     if (Array.isArray(songs) && songs.length > 0) {
-      ytMusicItems = songs.slice(0, 18).map((song) => {
-        const thumbs = Array.isArray(song.thumbnails) ? song.thumbnails : [];
-        const rawThumb = thumbs[thumbs.length - 1]?.url || '';
-        return {
-          videoId: song.videoId,
-          title: song.name || 'Tanpa Judul',
-          artist: song.artist?.name || 'Artis Katalog',
-          album: song.album?.name || 'Rilis Studio',
-          durationSec: Number.isFinite(song.duration) && song.duration > 0 ? song.duration : 210,
-          coverUrl: `/api/yt/thumb?id=${encodeURIComponent(song.videoId)}${
-            rawThumb ? `&src=${encodeURIComponent(rawThumb)}` : ''
-          }`,
-          _source: 'ytmusic',
-        };
-      });
+      ytMusicItems = songs.slice(0, 18).map((song) => mapYtmSongToItem(song)).filter(Boolean);
     }
   } catch {
     // Fallback below
@@ -646,6 +659,181 @@ async function searchOfficialCatalog(query) {
 
   const ytdlpItems = await searchWithYtDlp(`${query} official audio`, 14);
   return rankOfficialCatalogItems(ytdlpItems, query, 'ytdlp').slice(0, 14);
+}
+
+async function fetchTrackRadio(videoId, fallbackQuery = '') {
+  if (VIDEO_ID_RE.test(videoId)) {
+    try {
+      const yt = await getYtMusic();
+      const upNexts = await yt.getUpNexts(videoId);
+      if (Array.isArray(upNexts) && upNexts.length > 0) {
+        const items = upNexts
+          .map((row) => mapYtmSongToItem(row, 'Radio'))
+          .filter((item) => item && item.videoId !== videoId)
+          .slice(0, 28);
+        if (items.length > 0) return items;
+      }
+    } catch {
+      // Fall through to catalog query fallback
+    }
+  }
+  if (fallbackQuery) {
+    const items = await searchOfficialCatalog(fallbackQuery);
+    return items.filter((item) => item.videoId !== videoId);
+  }
+  return [];
+}
+
+function toProxiedThumb(rawUrl, videoId = '') {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) {
+    return VIDEO_ID_RE.test(videoId) ? `/api/yt/thumb?id=${encodeURIComponent(videoId)}` : '';
+  }
+  return `/api/yt/thumb?id=${encodeURIComponent(videoId)}&src=${encodeURIComponent(clean)}`;
+}
+
+async function fetchArtistDetail(artistId, artistName) {
+  const yt = await getYtMusic();
+  let resolvedId = String(artistId || '').trim();
+  let resolvedName = String(artistName || '').trim();
+  let avatarUrl = '';
+
+  if (!resolvedId && resolvedName) {
+    const hits = await yt.searchArtists(resolvedName);
+    const first = Array.isArray(hits) ? hits[0] : null;
+    if (first?.artistId) {
+      resolvedId = String(first.artistId);
+      resolvedName = String(first.name || resolvedName);
+      const t = Array.isArray(first.thumbnails) ? first.thumbnails : [];
+      avatarUrl = t[t.length - 1]?.url || '';
+    }
+  }
+
+  if (!resolvedId) {
+    const fallbackSongs = resolvedName ? await searchOfficialCatalog(resolvedName) : [];
+    return {
+      artistId: '',
+      name: resolvedName || 'Artis',
+      avatarUrl: fallbackSongs[0]?.coverUrl || '',
+      topSongs: fallbackSongs,
+      albums: [],
+      similarArtists: [],
+    };
+  }
+
+  const artistData = await yt.getArtist(resolvedId);
+  const thumbs = Array.isArray(artistData?.thumbnails) ? artistData.thumbnails : [];
+  const rawAvatar = thumbs[thumbs.length - 1]?.url || avatarUrl;
+
+  let topSongs = Array.isArray(artistData?.topSongs)
+    ? artistData.topSongs.map((s) => mapYtmSongToItem(s, resolvedName)).filter(Boolean)
+    : [];
+
+  try {
+    const more = await yt.getArtistSongs(resolvedId);
+    if (Array.isArray(more) && more.length > 0) {
+      const mapped = more.map((s) => mapYtmSongToItem(s, resolvedName)).filter(Boolean);
+      const durationLookup = new Map(mapped.map((m) => [m.videoId, m.durationSec]));
+      topSongs = topSongs.map((s) => ({
+        ...s,
+        durationSec: durationLookup.get(s.videoId) || s.durationSec,
+      }));
+      const seen = new Set(topSongs.map((s) => s.videoId));
+      for (const item of mapped) {
+        if (!seen.has(item.videoId)) {
+          seen.add(item.videoId);
+          topSongs.push(item);
+        }
+      }
+    }
+  } catch {}
+
+  const rawAlbums = [
+    ...(Array.isArray(artistData?.topAlbums) ? artistData.topAlbums : []),
+    ...(Array.isArray(artistData?.topSingles) ? artistData.topSingles : []),
+  ];
+  const albums = rawAlbums
+    .filter((a) => a?.albumId && a?.name)
+    .slice(0, 12)
+    .map((a) => {
+      const at = Array.isArray(a.thumbnails) ? a.thumbnails : [];
+      const rawAlbUrl = at[at.length - 1]?.url || '';
+      return {
+        albumId: String(a.albumId),
+        name: String(a.name),
+        year: a.year ? String(a.year) : '',
+        coverUrl: toProxiedThumb(rawAlbUrl),
+        type: String(a.type || 'ALBUM'),
+      };
+    });
+
+  const similarArtists = (Array.isArray(artistData?.similarArtists) ? artistData.similarArtists : [])
+    .filter((a) => a?.artistId && a?.name)
+    .slice(0, 8)
+    .map((a) => {
+      const st = Array.isArray(a.thumbnails) ? a.thumbnails : [];
+      const rawSimUrl = st[st.length - 1]?.url || '';
+      return {
+        artistId: String(a.artistId),
+        name: String(a.name),
+        avatarUrl: toProxiedThumb(rawSimUrl),
+      };
+    });
+
+  return {
+    artistId: resolvedId,
+    name: String(artistData?.name || resolvedName || 'Artis'),
+    avatarUrl: toProxiedThumb(rawAvatar),
+    topSongs: topSongs.slice(0, 20),
+    albums,
+    similarArtists,
+  };
+}
+
+async function fetchAlbumDetail(albumId, albumName, artistName) {
+  const yt = await getYtMusic();
+  let resolvedId = String(albumId || '').trim();
+  if (!resolvedId && (albumName || artistName)) {
+    const query = [albumName, artistName].filter(Boolean).join(' ');
+    const hits = await yt.searchAlbums(query);
+    if (Array.isArray(hits) && hits[0]?.albumId) {
+      resolvedId = String(hits[0].albumId);
+    }
+  }
+  if (!resolvedId) {
+    throw new Error('Album tidak ditemukan di katalog.');
+  }
+
+  const album = await yt.getAlbum(resolvedId);
+  const albumTitle = String(album?.name || albumName || 'Album');
+  const albumArtist = String(album?.artist?.name || artistName || 'Artis');
+  const thumbs = Array.isArray(album?.thumbnails) ? album.thumbnails : [];
+  const rawCover = thumbs[thumbs.length - 1]?.url || '';
+
+  const songs = (Array.isArray(album?.songs) ? album.songs : [])
+    .map((s) =>
+      mapYtmSongToItem(
+        {
+          ...s,
+          artist: s.artist || album?.artist,
+          album: { albumId: resolvedId, name: albumTitle },
+          thumbnails: Array.isArray(s.thumbnails) && s.thumbnails.length > 0 ? s.thumbnails : thumbs,
+        },
+        albumTitle
+      )
+    )
+    .filter(Boolean);
+
+  return {
+    albumId: resolvedId,
+    playlistId: album?.playlistId ? String(album.playlistId) : undefined,
+    name: albumTitle,
+    artist: sanitizeArtistName(albumArtist),
+    artistId: album?.artist?.artistId ? String(album.artist.artistId) : undefined,
+    year: album?.year ? String(album.year) : '',
+    coverUrl: toProxiedThumb(rawCover, songs[0]?.videoId || ''),
+    songs,
+  };
 }
 
 async function findEmbeddableFallbacks(query, excludeIds = []) {
@@ -1597,6 +1785,72 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (reqUrl.pathname === '/api/yt/radio') {
+    const videoId = (reqUrl.searchParams.get('id') || '').trim();
+    const q = (reqUrl.searchParams.get('q') || '').trim();
+    try {
+      const items = await fetchTrackRadio(videoId, q);
+      sendJson(res, 200, { seedVideoId: videoId, items });
+    } catch (err) {
+      sendJson(res, 502, {
+        error: err instanceof Error ? err.message : 'Gagal memuat radio lagu.',
+      });
+    }
+    return;
+  }
+
+  if (reqUrl.pathname === '/api/yt/artist') {
+    const artistId = (reqUrl.searchParams.get('id') || '').trim();
+    const name = (reqUrl.searchParams.get('name') || '').trim();
+    if (!artistId && !name) {
+      sendJson(res, 400, { error: 'Parameter id atau name artis wajib diisi.' });
+      return;
+    }
+    try {
+      const artist = await fetchArtistDetail(artistId, name);
+      sendJson(res, 200, artist);
+    } catch (err) {
+      sendJson(res, 502, {
+        error: err instanceof Error ? err.message : 'Gagal memuat info artis.',
+      });
+    }
+    return;
+  }
+
+  if (reqUrl.pathname === '/api/yt/album') {
+    const albumId = (reqUrl.searchParams.get('id') || '').trim();
+    const name = (reqUrl.searchParams.get('name') || '').trim();
+    const artist = (reqUrl.searchParams.get('artist') || '').trim();
+    if (!albumId && !name) {
+      sendJson(res, 400, { error: 'Parameter id atau name album wajib diisi.' });
+      return;
+    }
+    try {
+      const album = await fetchAlbumDetail(albumId, name, artist);
+      sendJson(res, 200, album);
+    } catch (err) {
+      sendJson(res, 502, {
+        error: err instanceof Error ? err.message : 'Gagal memuat info album.',
+      });
+    }
+    return;
+  }
+
+  if (reqUrl.pathname === '/api/lyrics/romanize' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req, 512 * 1024);
+      const lines = Array.isArray(body?.lines) ? body.lines : [];
+      const targetLang = String(body?.targetLang || 'id');
+      const result = await romanizeAndTranslateLines(lines, targetLang);
+      sendJson(res, 200, result);
+    } catch (err) {
+      sendJson(res, 500, {
+        error: err instanceof Error ? err.message : 'Gagal meromanisasi lirik.',
+      });
+    }
+    return;
+  }
+
   if (reqUrl.pathname === '/api/yt/fallback') {
     const q = (reqUrl.searchParams.get('q') || '').trim();
     const excludeRaw = (reqUrl.searchParams.get('exclude') || '').trim();
@@ -1930,6 +2184,7 @@ const server = http.createServer(async (req, res) => {
       rawSrc &&
       (rawSrc.startsWith('https://lh3.googleusercontent.com/') ||
         rawSrc.startsWith('https://yt3.googleusercontent.com/') ||
+        rawSrc.startsWith('https://yt3.ggpht.com/') ||
         rawSrc.startsWith('https://i.ytimg.com/'))
     ) {
       candidates.push(rawSrc.replace(/=w\d+-h\d+/, '=w300-h300'));
@@ -1964,16 +2219,20 @@ const server = http.createServer(async (req, res) => {
   if (reqUrl.pathname === '/api/yt/player') {
     const initialVideo = (reqUrl.searchParams.get('v') || '').trim();
     const initialAuto = reqUrl.searchParams.get('autoplay') === '1' ? '1' : '0';
+    const isVideoMode = reqUrl.searchParams.get('video') === '1';
+    const startSec = Math.max(0, Math.floor(Number(reqUrl.searchParams.get('start') || 0)));
     const html = `<!doctype html>
 <html>
-<head><meta charset="utf-8"><title>ALUN YT Bridge</title></head>
-<body style="margin:0;background:#000;overflow:hidden;">
+<head><meta charset="utf-8"><title>ALUN YT Bridge</title><style>html,body,#player{width:100%;height:100%;margin:0;background:#0b0a09;overflow:hidden;}</style></head>
+<body>
 <div id="player"></div>
 <script src="https://www.youtube.com/iframe_api"></script>
 <script>
   var player = null;
   var ready = false;
   var pollId = null;
+  var isVideo = ${isVideoMode ? 'true' : 'false'};
+  var startAt = ${startSec};
   var pending = {
     videoId: ${JSON.stringify(initialVideo)},
     autoplay: ${initialAuto} === '1',
@@ -2010,16 +2269,18 @@ const server = http.createServer(async (req, res) => {
   function initYt() {
     if (!window.YT || !window.YT.Player || player) return;
     player = new window.YT.Player('player', {
-      width: '120',
-      height: '68',
+      width: isVideo ? '100%' : '120',
+      height: isVideo ? '100%' : '68',
       videoId: pending.videoId || undefined,
       playerVars: {
         autoplay: pending.autoplay ? 1 : 0,
-        controls: 0,
-        disablekb: 1,
-        fs: 0,
+        controls: isVideo ? 1 : 0,
+        disablekb: isVideo ? 0 : 1,
+        fs: isVideo ? 1 : 0,
         playsinline: 1,
         rel: 0,
+        modestbranding: 1,
+        start: startAt > 0 ? startAt : undefined,
         origin: window.location.origin
       },
       events: {

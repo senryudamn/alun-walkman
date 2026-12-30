@@ -10,6 +10,7 @@ import type {
   AppUpdateInfo,
   AudioEffects,
   CassetteSkinId,
+  ContentFilterSettings,
   CustomCassetteSkin,
   ImportedPlaylist,
   MixtapeCollection,
@@ -17,16 +18,29 @@ import type {
   RackFilterTab,
   RackViewMode,
   SearchResultState,
+  SpeedDialItem,
   SyncRoomState,
   ThemeMode,
   Track,
 } from '../types/music';
 import { BackupVaultCard } from './BackupVaultCard';
 import { CassetteShellSvg, CassetteSpineRow } from './CassetteArtwork';
-import { SearchIcon, ThemeMoonIcon, ThemeSunIcon, TrashIcon, UploadIcon } from './Icons';
+import {
+  BlockIcon,
+  HeartIcon,
+  MoreVerticalIcon,
+  PinIcon,
+  PlayIcon,
+  SearchIcon,
+  ThemeMoonIcon,
+  ThemeSunIcon,
+  TrashIcon,
+  UploadIcon,
+} from './Icons';
 import { JCardLyricsPanel } from './JCardLyricsPanel';
 import { MixtapeBuilderTab } from './MixtapeBuilderTab';
 import { RecommendationsSection } from './RecommendationsSection';
+import { SelectionActionBar } from './SelectionActionBar';
 import { ThreeCassetteRack } from './ThreeCassetteRack';
 
 interface RightPanelProps {
@@ -43,6 +57,14 @@ interface RightPanelProps {
   pcFolderTracks: Track[];
   downloadedKeys: Set<string>;
   importedPlaylists: ImportedPlaylist[];
+  likedTracks: Track[];
+  historyTracks: Track[];
+  blockedArtists: string[];
+  speedDial: SpeedDialItem[];
+  contentFilter: ContentFilterSettings;
+  activeQueue: { title: string; tracks: Track[] } | null;
+  playbackList: Track[];
+  batchDownloading: boolean;
   currentTrack: Track | null;
   isPlaying: boolean;
   currentTimeSec: number;
@@ -73,6 +95,21 @@ interface RightPanelProps {
   onPlayQueueAll: (title: string, tracks: Track[], startIndex?: number) => void;
   onSaveYoutubeToRack: (track: Track) => void;
   onDownloadTrack: (track: Track, format: 'mp3' | 'm4a') => void;
+  onOpenTrackMenu: (track: Track) => void;
+  onToggleLike: (track: Track) => void;
+  onAddSelectedToPlaylist: (tracks: Track[], playlistId: string | null, newTitle?: string) => void;
+  onAddSelectedToRack: (tracks: Track[]) => void;
+  onAddSelectedToQueue: (tracks: Track[]) => void;
+  onDownloadSelected: (tracks: Track[], format: 'mp3' | 'm4a') => void;
+  onMoveQueueItem: (fromIdx: number, toIdx: number) => void;
+  onRemoveQueueItem: (idx: number) => void;
+  onClearQueue: () => void;
+  onSaveQueueAsPlaylist: (title: string) => void;
+  onRemoveSpeedDial: (id: string) => void;
+  onStartRadio: (track: Track) => void;
+  onOpenArtistByName: (name: string, id?: string) => void;
+  onToggleBlockArtist: (artist: string) => void;
+  onUpdateContentFilter: (next: ContentFilterSettings) => void;
   onSyncPcLibrary: () => void;
   onOpenPcFolder: () => void;
   onImportPlaylist: (payload: { url?: string; text?: string }) => void;
@@ -153,6 +190,14 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   pcFolderTracks,
   downloadedKeys,
   importedPlaylists,
+  likedTracks,
+  historyTracks,
+  blockedArtists,
+  speedDial,
+  contentFilter,
+  activeQueue,
+  playbackList,
+  batchDownloading,
   currentTrack,
   isPlaying,
   currentTimeSec,
@@ -183,6 +228,21 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onPlayQueueAll,
   onSaveYoutubeToRack,
   onDownloadTrack,
+  onOpenTrackMenu,
+  onToggleLike,
+  onAddSelectedToPlaylist,
+  onAddSelectedToRack,
+  onAddSelectedToQueue,
+  onDownloadSelected,
+  onMoveQueueItem,
+  onRemoveQueueItem,
+  onClearQueue,
+  onSaveQueueAsPlaylist,
+  onRemoveSpeedDial,
+  onStartRadio,
+  onOpenArtistByName,
+  onToggleBlockArtist,
+  onUpdateContentFilter,
   onSyncPcLibrary,
   onOpenPcFolder,
   onImportPlaylist,
@@ -237,8 +297,19 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const [rackSection, setRackSection] = useState<RackFilterTab>('saved');
   const [copiedPlaylistId, setCopiedPlaylistId] = useState<string | null>(null);
   const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
+  const [selectedSearchIds, setSelectedSearchIds] = useState<Set<string>>(() => new Set());
+  const [selectedRackIds, setSelectedRackIds] = useState<Set<string>>(() => new Set());
+  const [selectedPlaylistIds, setSelectedPlaylistIds] = useState<Record<string, Set<string>>>({});
+  const [queueSaveTitle, setQueueSaveTitle] = useState('');
 
   const visibleRackTracks = rackSection === 'saved' ? savedTracks : pcFolderTracks;
+
+  const toggleIdInSet = (prev: Set<string>, id: string): Set<string> => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  };
 
   const detectUrlMode = (val: string): ImportSourceMode | null => {
     const low = val.toLowerCase();
@@ -433,63 +504,193 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               </div>
             )}
 
-            {searchState.status === 'success' && searchState.items.length > 0 && (
-              <ul className="track-list" aria-label={t.searchPanel.heading}>
-                {searchState.items.map((item) => {
-                  const inRack = library.some((tr) => tr.id === item.id);
-                  const isDownloading = downloadingId === item.id;
-                  return (
-                    <li
-                      key={item.id}
-                      className={`track-row ${currentTrack?.id === item.id ? 'active' : ''}`}
-                    >
+            {/* SPEED DIAL & KOLEKSI CEPAT METROLIST */}
+            {(speedDial.length > 0 || likedTracks.length > 0 || historyTracks.length > 0) && (
+              <div className="speed-dial-box">
+                <div className="section-heading">
+                  <h2>{locale === 'id' ? 'Speed Dial & Koleksi Cepat' : 'Speed Dial & Quick Picks'}</h2>
+                </div>
+                <div className="speed-dial-grid">
+                  {likedTracks.length > 0 && (
+                    <div className="speed-dial-card is-auto">
                       <button
                         type="button"
-                        className="track-row-select"
-                        onClick={() => onSelectTrack(item)}
+                        className="speed-dial-trigger"
+                        onClick={() =>
+                          onPlayQueueAll(
+                            locale === 'id' ? 'Lagu Disukai' : 'Liked Songs',
+                            likedTracks,
+                            0
+                          )
+                        }
                       >
-                        <span className="swatch" style={{ background: item.palette.mid }}>
-                          {item.coverUrl ? (
-                            <img src={item.coverUrl} alt="" width={36} height={36} />
-                          ) : (
-                            item.title.slice(0, 1)
-                          )}
+                        <span className="speed-dial-badge is-heart">
+                          <HeartIcon size={15} filled />
                         </span>
-                        <span style={{ minWidth: 0 }}>
-                          <div className="track-row-title">
-                            {item.title}{' '}
-                            {item.isOfficial && <span className="official-badge">OFFICIAL</span>}
-                          </div>
-                          <div className="track-row-sub">
-                            {item.artist} · {item.album}
-                          </div>
+                        <span className="speed-dial-text">
+                          <strong>{locale === 'id' ? 'Lagu Disukai' : 'Liked Songs'}</strong>
+                          <small>{likedTracks.length} {t.playlistPanel.tracksCountLabel}</small>
                         </span>
                       </button>
-                      <span className="track-row-meta mono">{formatTime(item.durationSec)}</span>
-                      <div style={{ display: 'flex', gap: 5 }}>
+                    </div>
+                  )}
+                  {historyTracks.length > 0 && (
+                    <div className="speed-dial-card is-auto">
+                      <button
+                        type="button"
+                        className="speed-dial-trigger"
+                        onClick={() =>
+                          onPlayQueueAll(
+                            locale === 'id' ? 'Riwayat Putar' : 'Listening History',
+                            historyTracks,
+                            0
+                          )
+                        }
+                      >
+                        <span className="speed-dial-badge mono">HIST</span>
+                        <span className="speed-dial-text">
+                          <strong>{locale === 'id' ? 'Riwayat Putar' : 'Play History'}</strong>
+                          <small>{historyTracks.length} {t.playlistPanel.tracksCountLabel}</small>
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                  {speedDial.map((pin) => (
+                    <div key={pin.id} className="speed-dial-card">
+                      <button
+                        type="button"
+                        className="speed-dial-trigger"
+                        onClick={() => {
+                          if (pin.track) onSelectTrack(pin.track);
+                          else if (pin.artistName) onOpenArtistByName(pin.artistName, pin.artistId);
+                        }}
+                      >
+                        {pin.coverUrl ? (
+                          <img src={pin.coverUrl} alt="" className="speed-dial-cover" width={36} height={36} />
+                        ) : (
+                          <span className="speed-dial-badge">
+                            <PinIcon size={14} />
+                          </span>
+                        )}
+                        <span className="speed-dial-text">
+                          <strong>{pin.title}</strong>
+                          <small>{pin.subtitle}</small>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="speed-dial-unpin"
+                        aria-label={`Unpin ${pin.title}`}
+                        onClick={() => onRemoveSpeedDial(pin.id)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {searchState.status === 'success' && searchState.items.length > 0 && (
+              <>
+                <SelectionActionBar
+                  tracks={searchState.items}
+                  selectedIds={selectedSearchIds}
+                  playlists={importedPlaylists}
+                  batchDownloading={batchDownloading}
+                  onSelectAll={() =>
+                    setSelectedSearchIds(new Set(searchState.items.map((x) => x.id)))
+                  }
+                  onClearSelection={() => setSelectedSearchIds(new Set())}
+                  onAddSelectedToRack={onAddSelectedToRack}
+                  onAddSelectedToQueue={onAddSelectedToQueue}
+                  onAddSelectedToPlaylist={onAddSelectedToPlaylist}
+                  onDownloadSelected={(tracks) => onDownloadSelected(tracks, downloadFormat)}
+                />
+                <ul className="track-list" aria-label={t.searchPanel.heading}>
+                  {searchState.items.map((item) => {
+                    const inRack = library.some((tr) => tr.id === item.id);
+                    const isDownloading = downloadingId === item.id;
+                    const isChecked = selectedSearchIds.has(item.id);
+                    const isLiked = likedTracks.some((lk) => lk.id === item.id);
+                    return (
+                      <li
+                        key={item.id}
+                        className={`track-row ${currentTrack?.id === item.id ? 'active' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          className="track-select-box"
+                          checked={isChecked}
+                          aria-label={`Select ${item.title}`}
+                          onChange={() =>
+                            setSelectedSearchIds((prev) => toggleIdInSet(prev, item.id))
+                          }
+                        />
                         <button
                           type="button"
-                          className="btn"
-                          style={{ minHeight: 32, padding: '0 9px', fontSize: '0.73rem' }}
-                          disabled={isDownloading}
-                          onClick={() => onDownloadTrack(item, downloadFormat)}
+                          className="track-row-select"
+                          onClick={() => onSelectTrack(item)}
                         >
-                          {isDownloading ? t.common.downloading : t.common.download}
+                          <span className="swatch" style={{ background: item.palette.mid }}>
+                            {item.coverUrl ? (
+                              <img src={item.coverUrl} alt="" width={36} height={36} />
+                            ) : (
+                              item.title.slice(0, 1)
+                            )}
+                          </span>
+                          <span style={{ minWidth: 0 }}>
+                            <div className="track-row-title">
+                              {item.title}{' '}
+                              {item.isOfficial && <span className="official-badge">OFFICIAL</span>}
+                            </div>
+                            <div className="track-row-sub">
+                              {item.artist} · {item.album}
+                            </div>
+                          </span>
                         </button>
-                        <button
-                          type="button"
-                          className={`btn ${inRack ? 'btn-active' : ''}`}
-                          style={{ minHeight: 32, padding: '0 9px', fontSize: '0.73rem' }}
-                          disabled={inRack}
-                          onClick={() => onSaveYoutubeToRack(item)}
-                        >
-                          {inRack ? t.common.inRack : t.common.addToRack}
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
+                        <span className="track-row-meta mono">{formatTime(item.durationSec)}</span>
+                        <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            className={`btn btn-ghost btn-icon ${isLiked ? 'is-liked' : ''}`}
+                            aria-label={`Like ${item.title}`}
+                            onClick={() => onToggleLike(item)}
+                          >
+                            <HeartIcon size={14} filled={isLiked} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ minHeight: 32, padding: '0 8px', fontSize: '0.72rem' }}
+                            disabled={isDownloading}
+                            onClick={() => onDownloadTrack(item, downloadFormat)}
+                          >
+                            {isDownloading ? t.common.downloading : t.common.download}
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn ${inRack ? 'btn-active' : ''}`}
+                            style={{ minHeight: 32, padding: '0 8px', fontSize: '0.72rem' }}
+                            disabled={inRack}
+                            onClick={() => onSaveYoutubeToRack(item)}
+                          >
+                            {inRack ? t.common.inRack : t.common.addToRack}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon"
+                            aria-label={`Menu ${item.title}`}
+                            onClick={() => onOpenTrackMenu(item)}
+                          >
+                            <MoreVerticalIcon size={15} />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
             )}
 
             <RecommendationsSection
@@ -865,52 +1066,94 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                           </div>
                         </div>
 
-                        {pl.tracks.length > 0 && (
-                          <>
-                            <ul className="track-list" aria-label={pl.title}>
-                              {visibleItems.map((item, idx) => (
-                                <li
-                                  key={`${pl.id}-${item.id}-${idx}`}
-                                  className={`track-row ${currentTrack?.id === item.id ? 'active' : ''}`}
-                                >
-                                  <button
-                                    type="button"
-                                    className="track-row-select"
-                                    onClick={() => onPlayQueueAll(pl.title, pl.tracks, idx)}
-                                  >
-                                    <span className="swatch" style={{ background: item.palette.mid }}>
-                                      {item.coverUrl ? (
-                                        <img src={item.coverUrl} alt="" width={36} height={36} />
-                                      ) : (
-                                        String(idx + 1)
-                                      )}
-                                    </span>
-                                    <span style={{ minWidth: 0 }}>
-                                      <div className="track-row-title">{item.title}</div>
-                                      <div className="track-row-sub">
-                                        {item.artist} · {item.album}
-                                      </div>
-                                    </span>
-                                  </button>
-                                  <span className="track-row-meta mono">{formatTime(item.durationSec)}</span>
-                                </li>
-                              ))}
-                            </ul>
-                            {pl.tracks.length > 8 && (
-                              <button
-                                type="button"
-                                className="btn btn-ghost playlist-expand-btn"
-                                onClick={() =>
-                                  setExpandedPlaylists((prev) => ({ ...prev, [pl.id]: !isExpanded }))
+                        {pl.tracks.length > 0 && (() => {
+                          const plSelected = selectedPlaylistIds[pl.id] ?? new Set<string>();
+                          return (
+                            <>
+                              <SelectionActionBar
+                                tracks={pl.tracks}
+                                selectedIds={plSelected}
+                                playlists={importedPlaylists}
+                                batchDownloading={batchDownloading}
+                                onSelectAll={() =>
+                                  setSelectedPlaylistIds((prev) => ({
+                                    ...prev,
+                                    [pl.id]: new Set(pl.tracks.map((tr) => tr.id)),
+                                  }))
                                 }
-                              >
-                                {isExpanded
-                                  ? `${t.playlistPanel.showLessTracks} (${pl.tracks.length})`
-                                  : `${t.playlistPanel.showAllTracks} (${pl.tracks.length})`}
-                              </button>
-                            )}
-                          </>
-                        )}
+                                onClearSelection={() =>
+                                  setSelectedPlaylistIds((prev) => ({ ...prev, [pl.id]: new Set() }))
+                                }
+                                onAddSelectedToRack={onAddSelectedToRack}
+                                onAddSelectedToQueue={onAddSelectedToQueue}
+                                onAddSelectedToPlaylist={onAddSelectedToPlaylist}
+                                onDownloadSelected={(tracks) => onDownloadSelected(tracks, downloadFormat)}
+                              />
+                              <ul className="track-list" aria-label={pl.title}>
+                                {visibleItems.map((item, idx) => (
+                                  <li
+                                    key={`${pl.id}-${item.id}-${idx}`}
+                                    className={`track-row ${currentTrack?.id === item.id ? 'active' : ''}`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      className="track-select-box"
+                                      checked={plSelected.has(item.id)}
+                                      aria-label={`Select ${item.title}`}
+                                      onChange={() =>
+                                        setSelectedPlaylistIds((prev) => ({
+                                          ...prev,
+                                          [pl.id]: toggleIdInSet(prev[pl.id] ?? new Set(), item.id),
+                                        }))
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      className="track-row-select"
+                                      onClick={() => onPlayQueueAll(pl.title, pl.tracks, idx)}
+                                    >
+                                      <span className="swatch" style={{ background: item.palette.mid }}>
+                                        {item.coverUrl ? (
+                                          <img src={item.coverUrl} alt="" width={36} height={36} />
+                                        ) : (
+                                          String(idx + 1)
+                                        )}
+                                      </span>
+                                      <span style={{ minWidth: 0 }}>
+                                        <div className="track-row-title">{item.title}</div>
+                                        <div className="track-row-sub">
+                                          {item.artist} · {item.album}
+                                        </div>
+                                      </span>
+                                    </button>
+                                    <span className="track-row-meta mono">{formatTime(item.durationSec)}</span>
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-icon"
+                                      aria-label={`Menu ${item.title}`}
+                                      onClick={() => onOpenTrackMenu(item)}
+                                    >
+                                      <MoreVerticalIcon size={15} />
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                              {pl.tracks.length > 8 && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost playlist-expand-btn"
+                                  onClick={() =>
+                                    setExpandedPlaylists((prev) => ({ ...prev, [pl.id]: !isExpanded }))
+                                  }
+                                >
+                                  {isExpanded
+                                    ? `${t.playlistPanel.showLessTracks} (${pl.tracks.length})`
+                                    : `${t.playlistPanel.showAllTracks} (${pl.tracks.length})`}
+                                </button>
+                              )}
+                            </>
+                          );
+                        })()}
                       </article>
                     );
                   })}
@@ -919,6 +1162,147 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             </div>
           );
         })()}
+
+        {/* PANEL 1C: ACTIVE QUEUE MANAGER (UP NEXT) */}
+        {activeTab === 'queue' && (
+          <div className="panel-body">
+            <div className="section-heading">
+              <h2>
+                {activeQueue
+                  ? `${activeQueue.title} (${playbackList.length})`
+                  : `${locale === 'id' ? 'Antrean Rak Aktif' : 'Active Rack Queue'} (${playbackList.length})`}
+              </h2>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {playbackList.length > 0 && currentTrack && (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ minHeight: 32, padding: '0 10px', fontSize: '0.75rem' }}
+                    onClick={() => onStartRadio(currentTrack)}
+                  >
+                    {locale === 'id' ? 'Mulai Radio Lagu Ini' : 'Start Radio'}
+                  </button>
+                )}
+                {activeQueue && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ minHeight: 32, padding: '0 10px', fontSize: '0.75rem' }}
+                    onClick={onClearQueue}
+                  >
+                    {t.stage.clearQueueBtn}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {playbackList.length > 0 && (
+              <form
+                className="search-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const title = queueSaveTitle.trim() || activeQueue?.title || 'Antrean Mixtape';
+                  onSaveQueueAsPlaylist(title);
+                  setQueueSaveTitle('');
+                }}
+              >
+                <input
+                  type="text"
+                  className="text-input"
+                  style={{ minHeight: 36, fontSize: '0.82rem' }}
+                  placeholder={
+                    locale === 'id'
+                      ? 'Simpan antrean ini sebagai playlist baru...'
+                      : 'Save this queue as a new playlist...'
+                  }
+                  value={queueSaveTitle}
+                  onChange={(e) => setQueueSaveTitle(e.target.value)}
+                />
+                <button type="submit" className="btn btn-accent" style={{ minHeight: 36, fontSize: '0.76rem' }}>
+                  {locale === 'id' ? '+ Simpan Playlist' : '+ Save Playlist'}
+                </button>
+              </form>
+            )}
+
+            {playbackList.length === 0 ? (
+              <div className="empty-box">
+                {locale === 'id'
+                  ? 'Antrean masih kosong. Putar lagu dari Cari Lagu, Playlist, atau Rak.'
+                  : 'Queue is empty. Play a track from Search, Playlists, or Rack.'}
+              </div>
+            ) : (
+              <ul className="track-list" aria-label="Up Next Queue">
+                {playbackList.map((item, idx) => {
+                  const isActive = currentTrack?.id === item.id;
+                  return (
+                    <li key={`q-${item.id}-${idx}`} className={`track-row ${isActive ? 'active' : ''}`}>
+                      <button
+                        type="button"
+                        className="track-row-select"
+                        onClick={() =>
+                          onPlayQueueAll(
+                            activeQueue?.title || (locale === 'id' ? 'Antrean' : 'Queue'),
+                            playbackList,
+                            idx
+                          )
+                        }
+                      >
+                        <span className="swatch" style={{ background: item.palette.mid }}>
+                          {isActive ? <PlayIcon size={13} /> : String(idx + 1)}
+                        </span>
+                        <span style={{ minWidth: 0 }}>
+                          <div className="track-row-title">{item.title}</div>
+                          <div className="track-row-sub">
+                            {item.artist} · {item.album}
+                          </div>
+                        </span>
+                      </button>
+                      <div style={{ display: 'flex', gap: 3, alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ minHeight: 28, padding: '0 6px', fontSize: '0.72rem' }}
+                          disabled={idx === 0}
+                          aria-label="Move up"
+                          onClick={() => onMoveQueueItem(idx, idx - 1)}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ minHeight: 28, padding: '0 6px', fontSize: '0.72rem' }}
+                          disabled={idx === playbackList.length - 1}
+                          aria-label="Move down"
+                          onClick={() => onMoveQueueItem(idx, idx + 1)}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ minHeight: 28, padding: '0 6px', fontSize: '0.72rem' }}
+                          aria-label="Remove from queue"
+                          onClick={() => onRemoveQueueItem(idx)}
+                        >
+                          ×
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon"
+                          aria-label={`Menu ${item.title}`}
+                          onClick={() => onOpenTrackMenu(item)}
+                        >
+                          <MoreVerticalIcon size={15} />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
 
         {/* PANEL 2: SEPARATED SAVED RACK VS PC DOWNLOADS (NO DUPLICATES) */}
         {activeTab === 'rack' && (
@@ -1102,6 +1486,24 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               </div>
             )}
 
+            {visibleRackTracks.length > 0 && rackView !== '3d' && (
+              <SelectionActionBar
+                tracks={visibleRackTracks}
+                selectedIds={selectedRackIds}
+                playlists={importedPlaylists}
+                batchDownloading={batchDownloading}
+                onSelectAll={() => setSelectedRackIds(new Set(visibleRackTracks.map((x) => x.id)))}
+                onClearSelection={() => setSelectedRackIds(new Set())}
+                onAddSelectedToQueue={onAddSelectedToQueue}
+                onAddSelectedToPlaylist={onAddSelectedToPlaylist}
+                onDownloadSelected={
+                  rackSection === 'saved'
+                    ? (tracks) => onDownloadSelected(tracks, downloadFormat)
+                    : undefined
+                }
+              />
+            )}
+
             {visibleRackTracks.length === 0 ? (
               <div className="empty-box">
                 {rackSection === 'saved'
@@ -1125,6 +1527,15 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                     downloadedKeys.has(normalizeSongKey(track.artist, track.title));
                   return (
                     <li key={track.id} className="cassette-rack-item">
+                      <input
+                        type="checkbox"
+                        className="track-select-box"
+                        checked={selectedRackIds.has(track.id)}
+                        aria-label={`Select ${track.title}`}
+                        onChange={() =>
+                          setSelectedRackIds((prev) => toggleIdInSet(prev, track.id))
+                        }
+                      />
                       <button
                         type="button"
                         className={`cassette-spine-trigger ${isActive ? 'is-active' : ''}`}
@@ -1152,6 +1563,14 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                           {downloadingId === track.id ? '...' : 'DL'}
                         </button>
                       )}
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        aria-label={`Menu ${track.title}`}
+                        onClick={() => onOpenTrackMenu(track)}
+                      >
+                        <MoreVerticalIcon size={15} />
+                      </button>
                       <button
                         type="button"
                         className="btn btn-ghost btn-icon"
@@ -1569,7 +1988,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   <span>
                     {t.settingsPanel.currentVersionLabel}{' '}
                     <strong className="mono">
-                      v{updateInfo?.currentVersion || capabilities?.version || '0.5.0'}
+                      v{updateInfo?.currentVersion || capabilities?.version || '0.6.0'}
                     </strong>
                   </span>
                   {updateInfo && (
@@ -1668,6 +2087,78 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 </div>
               </div>
             )}
+
+            <div className="account-backup-stack" style={{ marginTop: 6 }}>
+              <div className="section-heading">
+                <h2>{locale === 'id' ? 'Filter Konten & Artis Diblokir' : 'Content Filters & Blocked Artists'}</h2>
+              </div>
+              <div className="room-card">
+                <label className="toggle-row" htmlFor="filter-variants-toggle">
+                  <span>
+                    <strong>
+                      {locale === 'id'
+                        ? 'Prioritaskan rilis studio (sembunyikan cover/remix)'
+                        : 'Prefer official studio tracks (hide cover/remix)'}
+                    </strong>
+                  </span>
+                  <input
+                    id="filter-variants-toggle"
+                    type="checkbox"
+                    checked={contentFilter.hideVariants}
+                    onChange={(e) =>
+                      onUpdateContentFilter({ ...contentFilter, hideVariants: e.target.checked })
+                    }
+                  />
+                </label>
+                <label className="toggle-row" htmlFor="filter-explicit-toggle">
+                  <span>
+                    <strong>
+                      {locale === 'id'
+                        ? 'Sembunyikan label eksplisit (SFW Mode)'
+                        : 'Hide explicit tracks (SFW Mode)'}
+                    </strong>
+                  </span>
+                  <input
+                    id="filter-explicit-toggle"
+                    type="checkbox"
+                    checked={contentFilter.hideExplicit}
+                    onChange={(e) =>
+                      onUpdateContentFilter({ ...contentFilter, hideExplicit: e.target.checked })
+                    }
+                  />
+                </label>
+                <div>
+                  <div className="mono" style={{ fontSize: '0.72rem', color: 'var(--ink-muted)', marginBottom: 6 }}>
+                    {locale === 'id'
+                      ? `ARTIS DIBLOKIR (${blockedArtists.length})`
+                      : `BLOCKED ARTISTS (${blockedArtists.length})`}
+                  </div>
+                  {blockedArtists.length === 0 ? (
+                    <p className="panel-muted" style={{ margin: 0 }}>
+                      {locale === 'id'
+                        ? 'Belum ada artis yang diblokir. Gunakan menu ⋮ lagu untuk memblokir artis.'
+                        : 'No blocked artists yet. Use a track ⋮ menu to block an artist.'}
+                    </p>
+                  ) : (
+                    <div className="selection-playlist-chips">
+                      {blockedArtists.map((art) => (
+                        <button
+                          key={art}
+                          type="button"
+                          className="btn"
+                          style={{ minHeight: 30, padding: '0 10px', fontSize: '0.74rem' }}
+                          onClick={() => onToggleBlockArtist(art)}
+                          title={locale === 'id' ? 'Klik untuk membuka blokir' : 'Click to unblock'}
+                        >
+                          <BlockIcon size={13} />
+                          <span>{art} ×</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
 
             <BackupVaultCard
               onExportJsonBackup={onExportJsonBackup}

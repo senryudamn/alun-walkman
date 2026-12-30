@@ -6,6 +6,8 @@ import { CassetteShellSvg } from './components/CassetteArtwork';
 import { useI18n } from './i18n/I18nContext';
 import {
   AlunMark,
+  HeartIcon,
+  MoreVerticalIcon,
   NextIcon,
   PauseIcon,
   PlayIcon,
@@ -17,8 +19,11 @@ import {
   ThemeSunIcon,
   VolumeIcon,
 } from './components/Icons';
+import { CatalogDetailModal } from './components/CatalogDetailModal';
 import { RightPanel } from './components/RightPanel';
+import { SongActionSheet } from './components/SongActionSheet';
 import { StageLyricsDeck } from './components/StageLyricsDeck';
+import { StageVideoDeck } from './components/StageVideoDeck';
 import { ThreeCassetteInspectorModal } from './components/ThreeCassetteInspectorModal';
 import { ThreeWalkmanStage } from './components/ThreeWalkmanStage';
 import { VisualizerDeck } from './components/VisualizerDeck';
@@ -41,8 +46,11 @@ import {
   checkAppUpdates,
   deletePcLocalFile,
   downloadTrackOffline,
+  fetchAlbumDetail,
+  fetchArtistDetail,
   fetchPcLocalLibrary,
   fetchSyncedLyrics,
+  fetchTrackRadio,
   findFallbackCandidates,
   importPlaylistCatalog,
   importPlaylistFile,
@@ -56,35 +64,50 @@ import {
   getAudioBlob,
   loadAllLyricsMap,
   loadAmbientMix,
+  loadBlockedArtists,
+  loadContentFilter,
   loadCustomSkins,
+  loadDislikedIds,
   loadEffects,
   loadFavoriteArtists,
   loadImportedPlaylists,
+  loadLikedTracks,
   loadLocalTracksMeta,
   loadMixtapes,
+  loadSpeedDial,
   loadTheme,
   loadTrackLyrics,
+  loadTrackOverrides,
   loadVolume,
   loadYoutubeRack,
   mergeLyricsMap,
   saveAmbientMix,
   saveAudioBlob,
+  saveBlockedArtists,
+  saveContentFilter,
   saveCustomSkins,
+  saveDislikedIds,
   saveEffects,
   saveFavoriteArtists,
   saveImportedPlaylists,
+  saveLikedTracks,
   saveLocalTracksMeta,
   saveMixtapes,
+  saveSpeedDial,
   saveTheme,
   saveTrackLyrics,
+  saveTrackOverrides,
   saveVolume,
   saveYoutubeRack,
 } from './services/storage';
 import type {
+  AlbumDetail,
   AmbientMixState,
   AppUpdateInfo,
+  ArtistDetail,
   AudioEffects,
   CassetteSkinId,
+  ContentFilterSettings,
   CustomCassetteSkin,
   ImportedPlaylist,
   ListeningEvent,
@@ -93,6 +116,7 @@ import type {
   RackViewMode,
   RepeatMode,
   SearchResultState,
+  SpeedDialItem,
   SyncRoomState,
   ThemeMode,
   Track,
@@ -162,7 +186,7 @@ export function App() {
   const isDesktopApp = Boolean(window.alunDesktop?.isDesktop);
   const [showBoot, setShowBoot] = useState(true);
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
-  const [walkmanView, setWalkmanView] = useState<'3d' | '2d'>('3d');
+  const [walkmanView, setWalkmanView] = useState<'3d' | '2d' | 'video'>('3d');
   const [stageLyricsOpen, setStageLyricsOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [doorEjecting, setDoorEjecting] = useState(false);
@@ -239,10 +263,50 @@ export function App() {
   const [mixtapes, setMixtapes] = useState<MixtapeCollection[]>(() => loadMixtapes());
   const [customSkins, setCustomSkins] = useState<CustomCassetteSkin[]>(() => loadCustomSkins());
   const [favoriteArtists, setFavoriteArtists] = useState<string[]>(() => loadFavoriteArtists());
+  const [likedTracks, setLikedTracks] = useState<Track[]>(() => loadLikedTracks());
+  const [dislikedIds, setDislikedIds] = useState<string[]>(() => loadDislikedIds());
+  const [blockedArtists, setBlockedArtists] = useState<string[]>(() => loadBlockedArtists());
+  const [speedDial, setSpeedDial] = useState<SpeedDialItem[]>(() => loadSpeedDial());
+  const [contentFilter, setContentFilter] = useState<ContentFilterSettings>(() => loadContentFilter());
+  const [trackOverrides, setTrackOverrides] = useState<Record<string, { title: string; artist: string }>>(
+    () => loadTrackOverrides()
+  );
+  const [actionSheetTrack, setActionSheetTrack] = useState<Track | null>(null);
+  const [batchDownloading, setBatchDownloading] = useState(false);
+  const [catalogDetail, setCatalogDetail] = useState<{
+    loading: boolean;
+    error: string | null;
+    artist: ArtistDetail | null;
+    album: AlbumDetail | null;
+  }>({ loading: false, error: null, artist: null, album: null });
   const [listeningHistory, setListeningHistory] = useState<ListeningEvent[]>(() =>
     loadListeningHistory()
   );
   const [wrappedOpen, setWrappedOpen] = useState(false);
+
+  const historyTracks = useMemo(() => {
+    return [...listeningHistory]
+      .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt)
+      .slice(0, 30)
+      .map((ev) => {
+        const existing = library.find((tr) => tr.id === ev.trackId);
+        if (existing) return existing;
+        const vid = ev.trackId.startsWith('yt-') ? ev.trackId.replace(/^yt-/, '') : undefined;
+        return {
+          id: ev.trackId,
+          youtubeId: vid,
+          title: ev.title,
+          artist: ev.artist,
+          album: ev.album || 'Riwayat',
+          durationSec: 210,
+          source: vid ? ('youtube' as const) : ('local' as const),
+          coverUrl: ev.coverUrl,
+          cassetteSkin: ev.skin || 'walkman-a60',
+          palette: LOCAL_PALETTES[0],
+          lyrics: [],
+        } as Track;
+      });
+  }, [listeningHistory, library]);
   const wrappedSummary = useMemo(
     () => buildWrappedSummary(listeningHistory),
     [listeningHistory]
@@ -713,6 +777,30 @@ export function App() {
   useEffect(() => {
     saveFavoriteArtists(favoriteArtists);
   }, [favoriteArtists]);
+
+  useEffect(() => {
+    saveLikedTracks(likedTracks);
+  }, [likedTracks]);
+
+  useEffect(() => {
+    saveDislikedIds(dislikedIds);
+  }, [dislikedIds]);
+
+  useEffect(() => {
+    saveBlockedArtists(blockedArtists);
+  }, [blockedArtists]);
+
+  useEffect(() => {
+    saveSpeedDial(speedDial);
+  }, [speedDial]);
+
+  useEffect(() => {
+    saveContentFilter(contentFilter);
+  }, [contentFilter]);
+
+  useEffect(() => {
+    saveTrackOverrides(trackOverrides);
+  }, [trackOverrides]);
 
   useEffect(() => {
     if (sleepRemainingSec === null) return;
@@ -1209,7 +1297,20 @@ export function App() {
 
     setSearchState({ status: 'loading', query: clean, items: [] });
     try {
-      const items = await searchCatalogTracks(clean, ctrl.signal);
+      const rawItems = await searchCatalogTracks(clean, ctrl.signal);
+      const blockedSet = new Set(blockedArtists.map((b) => b.toLowerCase()));
+      const dislikedSet = new Set(dislikedIds);
+      const items = rawItems
+        .filter((tr) => {
+          if (dislikedSet.has(tr.id)) return false;
+          if (blockedSet.has(tr.artist.toLowerCase())) return false;
+          if (contentFilter.hideVariants && tr.isOfficial === false) return false;
+          return true;
+        })
+        .map((tr) => {
+          const ov = trackOverrides[tr.id];
+          return ov ? { ...tr, title: ov.title, artist: ov.artist } : tr;
+        });
       setSearchState({
         status: items.length > 0 ? 'success' : 'empty',
         query: clean,
@@ -1222,6 +1323,273 @@ export function App() {
         query: clean,
         items: [],
         errorMessage: err instanceof Error ? err.message : 'Koneksi gagal.',
+      });
+    }
+  };
+
+  // --- Metrolist Actions, Queue, Speed Dial, Radio & Batch Handlers ---
+  const handleToggleLike = (track: Track) => {
+    setLikedTracks((prev) =>
+      prev.some((t) => t.id === track.id)
+        ? prev.filter((t) => t.id !== track.id)
+        : [track, ...prev]
+    );
+  };
+
+  const handleToggleDislike = (track: Track) => {
+    setDislikedIds((prev) =>
+      prev.includes(track.id) ? prev.filter((id) => id !== track.id) : [...prev, track.id]
+    );
+    setLikedTracks((prev) => prev.filter((t) => t.id !== track.id));
+  };
+
+  const handleToggleBlockArtist = (artistName: string) => {
+    const clean = artistName.trim();
+    if (!clean) return;
+    setBlockedArtists((prev) =>
+      prev.some((a) => a.toLowerCase() === clean.toLowerCase())
+        ? prev.filter((a) => a.toLowerCase() !== clean.toLowerCase())
+        : [...prev, clean]
+    );
+  };
+
+  const handleTogglePinSpeedDial = (track: Track) => {
+    const pinId = `pin-tr-${track.id}`;
+    setSpeedDial((prev) => {
+      if (prev.some((p) => p.id === pinId)) {
+        return prev.filter((p) => p.id !== pinId);
+      }
+      const next: SpeedDialItem = {
+        id: pinId,
+        kind: 'track',
+        title: track.title,
+        subtitle: track.artist,
+        coverUrl: track.coverUrl,
+        track,
+        pinnedAt: Date.now(),
+      };
+      return [next, ...prev].slice(0, 12);
+    });
+  };
+
+  const handleToggleLibraryRack = (track: Track) => {
+    const inSaved = savedTracks.some((t) => t.id === track.id);
+    if (inSaved) {
+      void handleDeleteTrack(track.id);
+    } else {
+      handleSaveYoutubeToRack(track);
+    }
+  };
+
+  const handleAddTracksToPlaylist = (
+    tracks: Track[],
+    playlistId: string | null,
+    newTitle?: string
+  ) => {
+    if (tracks.length === 0) return;
+    if (playlistId) {
+      setImportedPlaylists((prev) =>
+        prev.map((pl) => {
+          if (pl.id !== playlistId) return pl;
+          const seen = new Set(pl.tracks.map((t) => t.id));
+          const adds = tracks.filter((t) => !seen.has(t.id));
+          return { ...pl, tracks: [...pl.tracks, ...adds] };
+        })
+      );
+      const msg =
+        locale === 'id'
+          ? `Menambahkan ${tracks.length} lagu ke playlist.`
+          : `Added ${tracks.length} track(s) to playlist.`;
+      setPlaylistStatusMsg(msg);
+      setDownloadStatusMsg(msg);
+      return;
+    }
+    const created: ImportedPlaylist = {
+      id: `pl-${Date.now()}`,
+      title: newTitle || (locale === 'id' ? 'Playlist Baru' : 'New Playlist'),
+      sourceKind: 'text-list',
+      tracks: [...tracks],
+      createdAt: Date.now(),
+    };
+    setImportedPlaylists((prev) => [created, ...prev]);
+    const msg =
+      locale === 'id'
+        ? `Playlist "${created.title}" dibuat (${tracks.length} lagu).`
+        : `Created playlist "${created.title}" (${tracks.length} tracks).`;
+    setPlaylistStatusMsg(msg);
+    setDownloadStatusMsg(msg);
+  };
+
+  const handleAddSelectedToRack = (tracks: Track[]) => {
+    setYoutubeRack((prev) => {
+      const seen = new Set(prev.map((t) => t.id));
+      const adds = tracks.filter((t) => t.source === 'youtube' && !seen.has(t.id));
+      return [...adds, ...prev];
+    });
+    setDownloadStatusMsg(
+      locale === 'id'
+        ? `Menyimpan ${tracks.length} lagu ke Rak Kaset.`
+        : `Saved ${tracks.length} track(s) to Cassette Rack.`
+    );
+  };
+
+  const handlePlayNext = (track: Track) => {
+    setActiveQueue((prev) => {
+      const baseList = prev ? [...prev.tracks] : [...library];
+      const filtered = baseList.filter((t) => t.id !== track.id);
+      const curIdx = currentTrack ? filtered.findIndex((t) => t.id === currentTrack.id) : -1;
+      const insertAt = curIdx >= 0 ? curIdx + 1 : 0;
+      filtered.splice(insertAt, 0, track);
+      return {
+        title: prev?.title || (locale === 'id' ? 'Antrean Putar' : 'Up Next Queue'),
+        tracks: filtered,
+      };
+    });
+    if (!currentTrack) {
+      void loadAndPlayTrack(track, true);
+    }
+  };
+
+  const handleAddToQueue = (tracks: Track[]) => {
+    if (tracks.length === 0) return;
+    setActiveQueue((prev) => {
+      const baseList = prev ? [...prev.tracks] : [...library];
+      const seen = new Set(baseList.map((t) => t.id));
+      const adds = tracks.filter((t) => !seen.has(t.id));
+      return {
+        title: prev?.title || (locale === 'id' ? 'Antrean Putar' : 'Up Next Queue'),
+        tracks: [...baseList, ...adds],
+      };
+    });
+  };
+
+  const handleMoveQueueItem = (fromIdx: number, toIdx: number) => {
+    const base = activeQueue ? [...activeQueue.tracks] : [...library];
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= base.length || toIdx >= base.length) return;
+    const [moved] = base.splice(fromIdx, 1);
+    base.splice(toIdx, 0, moved);
+    setActiveQueue({
+      title: activeQueue?.title || (locale === 'id' ? 'Antrean Putar' : 'Up Next Queue'),
+      tracks: base,
+    });
+  };
+
+  const handleRemoveQueueItem = (idx: number) => {
+    const base = activeQueue ? [...activeQueue.tracks] : [...library];
+    if (idx < 0 || idx >= base.length) return;
+    base.splice(idx, 1);
+    setActiveQueue({
+      title: activeQueue?.title || (locale === 'id' ? 'Antrean Putar' : 'Up Next Queue'),
+      tracks: base,
+    });
+  };
+
+  const handleStartRadio = async (seedTrack: Track) => {
+    const vid = seedTrack.youtubeId || seedTrack.id.replace(/^yt-/, '');
+    setDownloadStatusMsg(
+      locale === 'id'
+        ? `Meracik Radio dari "${seedTrack.title}"...`
+        : `Building Radio from "${seedTrack.title}"...`
+    );
+    try {
+      const radioTracks = await fetchTrackRadio(vid, `${seedTrack.artist} ${seedTrack.title}`);
+      const blockedSet = new Set(blockedArtists.map((b) => b.toLowerCase()));
+      const dislikedSet = new Set(dislikedIds);
+      const filtered = radioTracks.filter(
+        (tr) => !dislikedSet.has(tr.id) && !blockedSet.has(tr.artist.toLowerCase())
+      );
+      const finalQueue = [seedTrack, ...filtered.filter((t) => t.id !== seedTrack.id)];
+      handlePlayQueueAll(`Radio · ${seedTrack.title}`, finalQueue, 0);
+      setDownloadStatusMsg(null);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Gagal memulai radio.');
+    }
+  };
+
+  const handleBatchDownload = async (tracks: Track[], format: 'mp3' | 'm4a') => {
+    const targets = tracks.filter((tr) => tr.source === 'youtube' || Boolean(tr.youtubeId));
+    if (targets.length === 0) return;
+    setBatchDownloading(true);
+    let doneCount = 0;
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        const tr = targets[i];
+        const videoId = tr.youtubeId || tr.id.replace(/^yt-/, '');
+        if (!videoId) continue;
+        setDownloadingId(tr.id);
+        setDownloadStatusMsg(
+          locale === 'id'
+            ? `Mengunduh (${i + 1}/${targets.length}): ${tr.title}...`
+            : `Downloading (${i + 1}/${targets.length}): ${tr.title}...`
+        );
+        try {
+          const lrcRaw = tr.lyrics.length > 0 ? serializeLrc(tr.lyrics) : '';
+          await downloadTrackOffline({
+            videoId,
+            title: tr.title,
+            artist: tr.artist,
+            format,
+            lrcText: lrcRaw,
+          });
+          doneCount += 1;
+        } catch {
+          // Continue remaining tracks cleanly
+        }
+      }
+      await syncPcLibrary();
+      setDownloadStatusMsg(
+        locale === 'id'
+          ? `Selesai mengunduh ${doneCount}/${targets.length} lagu ke Music/ALUN.`
+          : `Finished downloading ${doneCount}/${targets.length} track(s) to Music/ALUN.`
+      );
+    } finally {
+      setDownloadingId(null);
+      setBatchDownloading(false);
+    }
+  };
+
+  const handleEditTrackMetadata = (trackId: string, nextTitle: string, nextArtist: string) => {
+    setTrackOverrides((prev) => ({ ...prev, [trackId]: { title: nextTitle, artist: nextArtist } }));
+    patchTrackEverywhere(trackId, (t) => ({ ...t, title: nextTitle, artist: nextArtist }));
+    setLikedTracks((prev) =>
+      prev.map((t) => (t.id === trackId ? { ...t, title: nextTitle, artist: nextArtist } : t))
+    );
+    setImportedPlaylists((prev) =>
+      prev.map((pl) => ({
+        ...pl,
+        tracks: pl.tracks.map((t) =>
+          t.id === trackId ? { ...t, title: nextTitle, artist: nextArtist } : t
+        ),
+      }))
+    );
+  };
+
+  const handleOpenArtist = async (name: string, id?: string) => {
+    setCatalogDetail({ loading: true, error: null, artist: null, album: null });
+    try {
+      const artist = await fetchArtistDetail({ id, name });
+      setCatalogDetail({ loading: false, error: null, artist, album: null });
+    } catch (err) {
+      setCatalogDetail({
+        loading: false,
+        error: err instanceof Error ? err.message : 'Gagal memuat artis.',
+        artist: null,
+        album: null,
+      });
+    }
+  };
+
+  const handleOpenAlbum = async (opts: { id?: string; name?: string; artist?: string }) => {
+    setCatalogDetail({ loading: true, error: null, artist: null, album: null });
+    try {
+      const album = await fetchAlbumDetail(opts);
+      setCatalogDetail({ loading: false, error: null, artist: null, album });
+    } catch (err) {
+      setCatalogDetail({
+        loading: false,
+        error: err instanceof Error ? err.message : 'Gagal memuat album.',
+        artist: null,
+        album: null,
       });
     }
   };
@@ -1505,6 +1873,31 @@ export function App() {
                   {currentTrack ? currentTrack.artist : t.stage.emptyArtist}
                 </p>
               </div>
+              {currentTrack && (
+                <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className={`btn btn-ghost btn-icon ${
+                      likedTracks.some((lk) => lk.id === currentTrack.id) ? 'is-liked' : ''
+                    }`}
+                    aria-label={locale === 'id' ? 'Sukai lagu' : 'Like song'}
+                    onClick={() => handleToggleLike(currentTrack)}
+                  >
+                    <HeartIcon
+                      size={16}
+                      filled={likedTracks.some((lk) => lk.id === currentTrack.id)}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-icon"
+                    aria-label={locale === 'id' ? 'Opsi lagu' : 'Track actions'}
+                    onClick={() => setActionSheetTrack(currentTrack)}
+                  >
+                    <MoreVerticalIcon size={16} />
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="landscape-progress">
@@ -1661,6 +2054,9 @@ export function App() {
               <button type="button" className="btn" onClick={() => openDrawerTab('playlist')}>
                 {t.stage.playlistBtn} ({importedPlaylists.length})
               </button>
+              <button type="button" className="btn" onClick={() => openDrawerTab('queue')}>
+                {t.stage.queueBtn} ({playbackList.length})
+              </button>
               <button type="button" className="btn" onClick={() => openDrawerTab('mixtape')}>
                 {t.stage.mixtapeBtn}
               </button>
@@ -1673,7 +2069,7 @@ export function App() {
             </div>
           </section>
 
-          {/* CENTER-RIGHT: 3D WALKMAN CASSETTE DECK & STAGE LYRICS */}
+          {/* CENTER-RIGHT: 3D WALKMAN CASSETTE DECK, VIDEO & STAGE LYRICS */}
           <section className="walkman-door-landscape" aria-label={t.walkman3d.aria}>
             <div className="walkman-badge-row">
               <span className="walkman-wordmark">ALUN · WALK-MAN</span>
@@ -1701,6 +2097,20 @@ export function App() {
                   >
                     {t.stage.deck2d}
                   </button>
+                  <button
+                    type="button"
+                    className={`chip-btn ${walkmanView === 'video' ? 'active' : ''}`}
+                    onClick={() => {
+                      if (isPlaying) {
+                        engineRef.current?.pause();
+                        setIsPlaying(false);
+                      }
+                      setStageLyricsOpen(false);
+                      setWalkmanView('video');
+                    }}
+                  >
+                    {t.stage.deckVideo}
+                  </button>
                 </div>
               </div>
             </div>
@@ -1718,6 +2128,13 @@ export function App() {
                 onSeek={handleSeek}
                 onFetchLyrics={() => void handleFetchLyrics()}
                 onOpenLyricsPanel={() => openDrawerTab('lyrics')}
+              />
+            ) : walkmanView === 'video' ? (
+              <StageVideoDeck
+                track={currentTrack}
+                startSec={currentTimeSec}
+                autoplay={Boolean(currentTrack)}
+                onSwitchTo3d={() => setWalkmanView('3d')}
               />
             ) : walkmanView === '3d' ? (
               <ThreeWalkmanStage
@@ -1858,6 +2275,14 @@ export function App() {
         pcFolderTracks={pcFolderTracks}
         downloadedKeys={downloadedKeys}
         importedPlaylists={importedPlaylists}
+        likedTracks={likedTracks}
+        historyTracks={historyTracks}
+        blockedArtists={blockedArtists}
+        speedDial={speedDial}
+        contentFilter={contentFilter}
+        activeQueue={activeQueue}
+        playbackList={playbackList}
+        batchDownloading={batchDownloading}
         currentTrack={currentTrack}
         isPlaying={isPlaying}
         currentTimeSec={currentTimeSec}
@@ -1893,6 +2318,21 @@ export function App() {
         onPlayQueueAll={handlePlayQueueAll}
         onSaveYoutubeToRack={handleSaveYoutubeToRack}
         onDownloadTrack={(track, fmt) => void handleDownloadTrack(track, fmt)}
+        onOpenTrackMenu={(track) => setActionSheetTrack(track)}
+        onToggleLike={handleToggleLike}
+        onAddSelectedToPlaylist={handleAddTracksToPlaylist}
+        onAddSelectedToRack={handleAddSelectedToRack}
+        onAddSelectedToQueue={handleAddToQueue}
+        onDownloadSelected={(tracks, fmt) => void handleBatchDownload(tracks, fmt)}
+        onMoveQueueItem={handleMoveQueueItem}
+        onRemoveQueueItem={handleRemoveQueueItem}
+        onClearQueue={() => setActiveQueue(null)}
+        onSaveQueueAsPlaylist={(title) => handleAddTracksToPlaylist(playbackList, null, title)}
+        onRemoveSpeedDial={(id) => setSpeedDial((prev) => prev.filter((p) => p.id !== id))}
+        onStartRadio={(tr) => void handleStartRadio(tr)}
+        onOpenArtistByName={(name, id) => void handleOpenArtist(name, id)}
+        onToggleBlockArtist={handleToggleBlockArtist}
+        onUpdateContentFilter={setContentFilter}
         onSyncPcLibrary={() => void syncPcLibrary()}
         onOpenPcFolder={() => void openPcDownloadFolder()}
         onImportPlaylist={(p) => void handleImportPlaylist(p)}
@@ -1996,6 +2436,67 @@ export function App() {
           setListeningHistory([]);
           saveListeningHistory([]);
         }}
+      />
+
+      <SongActionSheet
+        track={actionSheetTrack}
+        onClose={() => setActionSheetTrack(null)}
+        isLiked={Boolean(actionSheetTrack && likedTracks.some((t) => t.id === actionSheetTrack.id))}
+        isDisliked={Boolean(actionSheetTrack && dislikedIds.includes(actionSheetTrack.id))}
+        isInRack={Boolean(actionSheetTrack && savedTracks.some((t) => t.id === actionSheetTrack.id))}
+        isDownloaded={Boolean(
+          actionSheetTrack &&
+            (actionSheetTrack.downloadedFileName ||
+              downloadedKeys.has(normalizeKey(actionSheetTrack.artist, actionSheetTrack.title)))
+        )}
+        isPinnedSpeedDial={Boolean(
+          actionSheetTrack && speedDial.some((p) => p.id === `pin-tr-${actionSheetTrack.id}`)
+        )}
+        isArtistBlocked={Boolean(
+          actionSheetTrack &&
+            blockedArtists.some((a) => a.toLowerCase() === actionSheetTrack.artist.toLowerCase())
+        )}
+        playlists={importedPlaylists}
+        onToggleLike={handleToggleLike}
+        onStartRadio={(tr) => void handleStartRadio(tr)}
+        onAddToPlaylist={(tr, plId, title) => handleAddTracksToPlaylist([tr], plId, title)}
+        onPlayNext={handlePlayNext}
+        onAddToQueue={(tr) => handleAddToQueue([tr])}
+        onTogglePinSpeedDial={handleTogglePinSpeedDial}
+        onToggleLibraryRack={handleToggleLibraryRack}
+        onToggleDislike={handleToggleDislike}
+        onToggleBlockArtist={handleToggleBlockArtist}
+        onDownloadOrDeleteOffline={(tr) => {
+          if (tr.downloadedFileName) {
+            void handleDeleteDownloadedTrack(tr);
+          } else {
+            void handleDownloadTrack(tr, 'mp3');
+          }
+        }}
+        onEditMetadata={handleEditTrackMetadata}
+        onViewArtist={(tr) => void handleOpenArtist(tr.artist, tr.artistId)}
+        onViewAlbum={(tr) =>
+          void handleOpenAlbum({ id: tr.albumId, name: tr.album, artist: tr.artist })
+        }
+      />
+
+      <CatalogDetailModal
+        loading={catalogDetail.loading}
+        error={catalogDetail.error}
+        artistDetail={catalogDetail.artist}
+        albumDetail={catalogDetail.album}
+        isArtistBlocked={(name) =>
+          blockedArtists.some((a) => a.toLowerCase() === name.toLowerCase())
+        }
+        onClose={() => setCatalogDetail({ loading: false, error: null, artist: null, album: null })}
+        onPlayQueue={handlePlayQueueAll}
+        onStartRadio={(tr) => void handleStartRadio(tr)}
+        onOpenAlbum={(albumId, name, artist) =>
+          void handleOpenAlbum({ id: albumId, name, artist })
+        }
+        onOpenArtist={(artistId, name) => void handleOpenArtist(name, artistId)}
+        onToggleBlockArtist={handleToggleBlockArtist}
+        onOpenTrackMenu={(tr) => setActionSheetTrack(tr)}
       />
     </div>
   );

@@ -488,13 +488,14 @@ textarea {
 
 .left-bottom-dock {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 5px;
 }
 
 .left-bottom-dock .btn {
+  min-height: 32px;
   padding: 0 6px;
-  font-size: 0.76rem;
+  font-size: 0.74rem;
   white-space: nowrap;
 }
 
@@ -3522,4 +3523,524 @@ body.is-mini-widget-body {
     animation: none;
     height: 6px;
   }
+}
+
+/* =====================================================================
+ * v0.6.0 Metrolist Elements: Action Sheet, Select All, Speed Dial, Video
+ * ===================================================================== */
+.is-liked {
+  color: var(--accent) !important;
+}
+
+.track-select-box {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.selection-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+}
+
+.selection-toolbar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.selection-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.selection-count-badge {
+  font-size: 0.7rem;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
+
+.selection-playlist-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.selection-playlist-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Hard-clip invisible YT background audio host so cross-origin OOPIF never paints over controls */
+[data-alun-yt-host='1'],
+[data-alun-yt-host='1'] iframe {
+  position: fixed !important;
+  width: 1px !important;
+  height: 1px !important;
+  max-width: 1px !important;
+  max-height: 1px !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  opacity: 0.001 !important;
+  pointer-events: none !important;
+  z-index: 1 !important;
+}
+
+/* Metrolist Track Action Sheet (harmonized into ALUN Espresso / Parchment palette) */
+.song-sheet-card {
+  width: min(460px, 100%);
+  max-height: 92dvh;
+  overflow-y: auto;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.45);
+}
+
+.song-sheet-handle {
+  width: 40px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--border-strong);
+  margin: 0 auto 2px;
+}
+
+.song-sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.song-sheet-thumb {
+  width: 50px;
+  height: 50px;
+  border-radius: 8px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+}
+
+.song-sheet-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.song-sheet-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.song-sheet-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.song-sheet-artist {
+  margin: 2px 0 0;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.song-sheet-heart {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.song-sheet-heart.is-liked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.song-sheet-tri-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.song-sheet-tri-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 9px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--ink);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+}
+
+.song-sheet-tri-btn.is-open,
+.song-sheet-tri-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.song-sheet-duo-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.song-sheet-duo-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--ink);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.song-sheet-duo-btn:hover {
+  border-color: var(--border-strong);
+}
+
+.song-sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.song-sheet-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 35px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--surface-elevated);
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.song-sheet-row:hover {
+  border-color: var(--border-strong);
+}
+
+.song-sheet-row-group {
+  margin-top: 4px;
+}
+
+.song-sheet-row-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.song-sheet-row-col small {
+  font-size: 0.7rem;
+  color: var(--ink-muted);
+}
+
+.song-sheet-subbox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+/* Speed Dial Grid */
+.speed-dial-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+}
+
+.speed-dial-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 7px;
+}
+
+.speed-dial-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.speed-dial-card:hover {
+  border-color: var(--accent);
+}
+
+.speed-dial-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  text-align: left;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.speed-dial-cover,
+.speed-dial-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  font-size: 0.65rem;
+}
+
+.speed-dial-badge.is-heart {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.speed-dial-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.speed-dial-text strong {
+  font-size: 0.76rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.speed-dial-text small {
+  font-size: 0.66rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.speed-dial-unpin {
+  padding: 4px 7px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+.speed-dial-unpin:hover {
+  color: var(--danger);
+}
+
+/* Catalog Artist & Album Detail Modal */
+.catalog-detail-card {
+  width: min(680px, 100%);
+}
+
+.catalog-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.catalog-hero-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.catalog-hero-img {
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+}
+
+.catalog-hero-img.is-round {
+  border-radius: 50%;
+}
+
+.catalog-hero-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.catalog-subhead {
+  margin: 4px 0 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.catalog-album-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  gap: 8px;
+}
+
+.catalog-album-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.catalog-album-card:hover {
+  border-color: var(--accent);
+}
+
+.catalog-album-art {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 5px;
+}
+
+.catalog-album-name {
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.catalog-album-meta {
+  font-size: 0.66rem;
+  color: var(--ink-muted);
+}
+
+/* Stage Video Deck & Lyrics Romanization */
+.stage-video-card {
+  flex: 1;
+  min-height: 260px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #0d0c0b;
+  overflow: hidden;
+}
+
+.stage-video-frame-wrap {
+  flex: 1;
+  min-height: 220px;
+  position: relative;
+}
+
+.stage-video-iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
+.stage-video-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 0.7rem;
+  color: #cfc6b9;
+}
+
+.stage-video-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+  text-align: center;
+}
+
+.stage-lyric-copy-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.stage-lyric-sub {
+  font-size: 0.72rem;
+  color: #d6c8b6;
+  opacity: 0.85;
+}
+
+.stage-lyric-trans {
+  font-style: italic;
+  color: #e6b89c;
 }

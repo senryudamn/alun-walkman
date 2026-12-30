@@ -1,12 +1,14 @@
 import { SKIN_ORDER } from '../audio/cassetteSkins';
-import type { AppUpdateInfo, LyricLine, Track } from '../types/music';
+import type { AlbumDetail, AppUpdateInfo, ArtistDetail, LyricLine, Track } from '../types/music';
 import { parseLrc, plainTextToLyrics } from './lrc';
 
 interface YtSearchItem {
   videoId: string;
   title: string;
   artist: string;
+  artistId?: string;
   album: string;
+  albumId?: string;
   durationSec: number;
   coverUrl?: string;
   isOfficial?: boolean;
@@ -71,18 +73,25 @@ async function fetchBackend(path: string, init?: RequestInit): Promise<Response>
 }
 
 function mapServerItemToTrack(item: YtSearchItem, idx: number, base: string): Track {
+  const thumbUrl = item.coverUrl
+    ? item.coverUrl.startsWith('http')
+      ? item.coverUrl
+      : `${base}${item.coverUrl}`
+    : undefined;
   return {
     id: `yt-${item.videoId}`,
     youtubeId: item.videoId,
     title: item.title,
     artist: item.artist || 'Artis Katalog',
+    artistId: item.artistId,
     album: item.album || 'Rilis Studio',
+    albumId: item.albumId,
     durationSec: item.durationSec > 0 ? item.durationSec : 210,
     source: 'youtube',
     isOfficial: item.isOfficial ?? true,
     cassetteSkin: SKIN_ORDER[idx % SKIN_ORDER.length],
     sideLabel: idx % 2 === 0 ? 'SIDE A' : 'SIDE B',
-    coverUrl: item.coverUrl ? `${base}${item.coverUrl}` : undefined,
+    coverUrl: thumbUrl,
     streamUrl: `${base}/api/yt/stream?id=${encodeURIComponent(item.videoId)}`,
     palette: COVER_PALETTES[idx % COVER_PALETTES.length],
     lyrics: [],
@@ -407,6 +416,121 @@ export function prewarmTrackStream(videoId?: string): void {
   if (!videoId) return;
   const base = getApiBaseUrl();
   void fetch(`${base}/api/yt/prewarm?id=${encodeURIComponent(videoId)}`).catch(() => {});
+}
+
+export async function fetchTrackRadio(videoId: string, fallbackQuery: string): Promise<Track[]> {
+  const base = getApiBaseUrl();
+  const params = new URLSearchParams({ id: videoId, q: fallbackQuery });
+  const res = await fetchBackend(`/api/yt/radio?${params.toString()}`);
+  const body = (await res.json()) as { error?: string; items?: YtSearchItem[] };
+  if (!res.ok) {
+    throw new Error(body.error || 'Gagal memulai radio lagu.');
+  }
+  const items = Array.isArray(body.items) ? body.items : [];
+  return items.filter((i) => Boolean(i.videoId)).map((i, idx) => mapServerItemToTrack(i, idx, base));
+}
+
+export async function fetchArtistDetail(params: {
+  id?: string;
+  name?: string;
+}): Promise<ArtistDetail> {
+  const base = getApiBaseUrl();
+  const q = new URLSearchParams();
+  if (params.id) q.set('id', params.id);
+  if (params.name) q.set('name', params.name);
+  const res = await fetchBackend(`/api/yt/artist?${q.toString()}`);
+  const body = (await res.json()) as {
+    error?: string;
+    artistId?: string;
+    name?: string;
+    avatarUrl?: string;
+    topSongs?: YtSearchItem[];
+    albums?: ArtistDetail['albums'];
+    similarArtists?: ArtistDetail['similarArtists'];
+  };
+  if (!res.ok) {
+    throw new Error(body.error || 'Gagal memuat detail artis.');
+  }
+  const resolveImg = (u?: string) => (u ? (u.startsWith('http') ? u : `${base}${u}`) : undefined);
+  return {
+    artistId: body.artistId || '',
+    name: body.name || params.name || 'Artis',
+    avatarUrl: resolveImg(body.avatarUrl),
+    topSongs: (Array.isArray(body.topSongs) ? body.topSongs : [])
+      .filter((i) => Boolean(i.videoId))
+      .map((i, idx) => mapServerItemToTrack(i, idx, base)),
+    albums: (Array.isArray(body.albums) ? body.albums : []).map((a) => ({
+      ...a,
+      coverUrl: resolveImg(a.coverUrl),
+    })),
+    similarArtists: (Array.isArray(body.similarArtists) ? body.similarArtists : []).map((s) => ({
+      ...s,
+      avatarUrl: resolveImg(s.avatarUrl),
+    })),
+  };
+}
+
+export async function fetchAlbumDetail(params: {
+  id?: string;
+  name?: string;
+  artist?: string;
+}): Promise<AlbumDetail> {
+  const base = getApiBaseUrl();
+  const q = new URLSearchParams();
+  if (params.id) q.set('id', params.id);
+  if (params.name) q.set('name', params.name);
+  if (params.artist) q.set('artist', params.artist);
+  const res = await fetchBackend(`/api/yt/album?${q.toString()}`);
+  const body = (await res.json()) as {
+    error?: string;
+    albumId?: string;
+    playlistId?: string;
+    name?: string;
+    artist?: string;
+    artistId?: string;
+    year?: string;
+    coverUrl?: string;
+    songs?: YtSearchItem[];
+  };
+  if (!res.ok) {
+    throw new Error(body.error || 'Gagal memuat detail album.');
+  }
+  const resolveImg = (u?: string) => (u ? (u.startsWith('http') ? u : `${base}${u}`) : undefined);
+  return {
+    albumId: body.albumId || '',
+    playlistId: body.playlistId,
+    name: body.name || params.name || 'Album',
+    artist: body.artist || params.artist || 'Artis',
+    artistId: body.artistId,
+    year: body.year || '',
+    coverUrl: resolveImg(body.coverUrl),
+    songs: (Array.isArray(body.songs) ? body.songs : [])
+      .filter((i) => Boolean(i.videoId))
+      .map((i, idx) => mapServerItemToTrack(i, idx, base)),
+  };
+}
+
+export async function romanizeLyricsBatch(
+  lines: string[],
+  targetLang: 'id' | 'en'
+): Promise<{ romanized: string[]; translated: string[] }> {
+  const res = await fetchBackend('/api/lyrics/romanize', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ lines, targetLang }),
+  });
+  const body = (await res.json()) as {
+    error?: string;
+    romanized?: string[];
+    translated?: string[];
+  };
+  if (!res.ok) {
+    throw new Error(body.error || 'Gagal meromanisasi lirik.');
+  }
+  return {
+    romanized: Array.isArray(body.romanized) ? body.romanized : [],
+    translated: Array.isArray(body.translated) ? body.translated : [],
+  };
 }
 
 export function getAudioBackupZipDownloadUrl(): string {

@@ -141,3 +141,110 @@ export const TrashIcon: React.FC<IconProps> = ({ size = 15, className }) => (
     <path d="M6.5 7L7.5 20H16.5L17.5 7" />
   </svg>
 );
+
+export const MoreVerticalIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+    <circle cx="12" cy="5.5" r="1.75" />
+    <circle cx="12" cy="12" r="1.75" />
+    <circle cx="12" cy="18.5" r="1.75" />
+  </svg>
+);
+
+export const HeartIcon: React.FC<IconProps & { filled?: boolean }> = ({ size = 16, className, filled }) => (
+  <svg
+    {...baseProps(size, className)}
+    fill={filled ? 'currentColor' : 'none'}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M12 20.5S4 15.1 4 9.2A4.4 4.4 0 0 1 12 6.5a4.4 4.4 0 0 1 8 2.7c0 5.9-8 11.3-8 11.3Z" />
+  </svg>
+);
+
+export const RadioIcon: React.FC<IconProps> = ({ size = 17, className }) => (
+  <svg {...baseProps(size, className)}>
+    <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
+    <path d="M8.5 8.5A5 5 0 0 0 8.5 15.5" />
+    <path d="M15.5 8.5A5 5 0 0 1 15.5 15.5" />
+    <path d="M5.5 5.5A9.2 9.2 0 0 0 5.5 18.5" />
+    <path d="M18.5 5.5A9.2 9.2 0 0 1 18.5 18.5" />
+  </svg>
+);
+
+export const PlaylistAddIcon: React.FC<IconProps> = ({ size = 17, className }) => (
+  <svg {...baseProps(size, className)}>
+    <line x1="4" y1="6" x2="15" y2="6" />
+    <line x1="4" y1="11" x2="15" y2="11" />
+    <line x1="4" y1="16" x2="10" y2="16" />
+    <line x1="17" y1="13" x2="17" y2="20" />
+    <line x1="13.5" y1="16.5" x2="20.5" y2="16.5" />
+  </svg>
+);
+
+export const ShareIcon: React.FC<IconProps> = ({ size = 17, className }) => (
+  <svg {...baseProps(size, className)}>
+    <circle cx="17.5" cy="5.5" r="2.2" />
+    <circle cx="6.5" cy="12" r="2.2" />
+    <circle cx="17.5" cy="18.5" r="2.2" />
+    <line x1="8.5" y1="10.9" x2="15.5" y2="6.6" />
+    <line x1="8.5" y1="13.1" x2="15.5" y2="17.4" />
+  </svg>
+);
+
+export const PlayNextIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg {...baseProps(size, className)}>
+    <line x1="4" y1="6" x2="14" y2="6" />
+    <line x1="4" y1="11" x2="10" y2="11" />
+    <path d="M13 13L20 17L13 21V13Z" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const QueueAddIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg {...baseProps(size, className)}>
+    <line x1="4" y1="6" x2="16" y2="6" />
+    <line x1="4" y1="11" x2="16" y2="11" />
+    <line x1="4" y1="16" x2="11" y2="16" />
+    <path d="M16 14V20M13 17H19" />
+  </svg>
+);
+
+export const PinIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg {...baseProps(size, className)}>
+    <path d="M8 4H16L14.5 11L17 14H7L9.5 11L8 4Z" />
+    <line x1="12" y1="14" x2="12" y2="21" />
+  </svg>
+);
+
+export const ThumbDownIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg {...baseProps(size, className)}>
+    <path d="M10 15V20A2 2 0 0 0 12.2 21L15 14V4H6.5A2 2 0 0 0 4.6 5.6L3.3 11.6A2 2 0 0 0 5.3 14H10Z" />
+    <line x1="18.5" y1="4" x2="18.5" y2="14" />
+  </svg>
+);
+
+export const BlockIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg {...baseProps(size, className)}>
+    <circle cx="12" cy="12" r="8.5" />
+    <line x1="6.2" y1="6.2" x2="17.8" y2="17.8" />
+  </svg>
+);
+
+export const EditIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg {...baseProps(size, className)}>
+    <path d="M4 20H8L19 9L15 5L4 16V20Z" />
+  </svg>
+);
+
+export const ArtistIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg {...baseProps(size, className)}>
+    <circle cx="12" cy="8" r="3.5" />
+    <path d="M5 20C5 16.2 8.1 14 12 14C15.9 14 19 16.2 19 20" />
+  </svg>
+);
+
+export const AlbumIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg {...baseProps(size, className)}>
+    <circle cx="12" cy="12" r="8.5" />
+    <circle cx="12" cy="12" r="2.2" />
+  </svg>
+);

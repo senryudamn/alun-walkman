@@ -2,7 +2,7 @@
   "name": "alun-player",
   "productName": "ALUN Walkman 3D",
   "description": "Tactile 3D Walkman & Mixtape desktop audio player with catalog search, playlist URL import, synchronized J-Card lyrics, and local studio DSP.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "author": "senryudamn",
   "license": "MIT",
   "private": true,

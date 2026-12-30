@@ -33,7 +33,9 @@ export interface Track {
   id: string;
   title: string;
   artist: string;
+  artistId?: string;
   album: string;
+  albumId?: string;
   year?: number;
   durationSec: number;
   source: TrackSource;
@@ -77,10 +79,66 @@ export interface AudioEffects {
   normalize: boolean;
 }
 
-export type PanelTab = 'search' | 'playlist' | 'rack' | 'mixtape' | 'lyrics' | 'dsp' | 'settings';
+export type PanelTab =
+  | 'search'
+  | 'playlist'
+  | 'queue'
+  | 'rack'
+  | 'mixtape'
+  | 'lyrics'
+  | 'dsp'
+  | 'settings';
 export type RackFilterTab = 'saved' | 'downloaded';
 export type ThemeMode = 'dark' | 'light';
 export type RepeatMode = 'off' | 'all' | 'one';
+
+export interface SpeedDialItem {
+  id: string;
+  kind: 'track' | 'playlist' | 'artist';
+  title: string;
+  subtitle: string;
+  coverUrl?: string;
+  track?: Track;
+  playlistId?: string;
+  artistName?: string;
+  artistId?: string;
+  pinnedAt: number;
+}
+
+export interface ContentFilterSettings {
+  hideVariants: boolean;
+  hideExplicit: boolean;
+}
+
+export interface ArtistDetail {
+  artistId: string;
+  name: string;
+  avatarUrl?: string;
+  topSongs: Track[];
+  albums: Array<{
+    albumId: string;
+    name: string;
+    year: string;
+    coverUrl?: string;
+    type: string;
+  }>;
+  similarArtists: Array<{
+    artistId: string;
+    name: string;
+    avatarUrl?: string;
+  }>;
+}
+
+export interface AlbumDetail {
+  albumId: string;
+  playlistId?: string;
+  name: string;
+  artist: string;
+  artistId?: string;
+  year: string;
+  coverUrl?: string;
+  songs: Track[];
+}
 
 export type PlaylistSourceKind =
   | 'youtube-playlist'

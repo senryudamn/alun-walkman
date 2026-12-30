@@ -1,9 +1,11 @@
 import type {
   AmbientMixState,
   AudioEffects,
+  ContentFilterSettings,
   CustomCassetteSkin,
   ImportedPlaylist,
   MixtapeCollection,
+  SpeedDialItem,
   ThemeMode,
   Track,
 } from '../types/music';
@@ -23,6 +25,12 @@ const KEY_MIXTAPES = 'alun.mixtapes.v1';
 const KEY_CUSTOM_SKINS = 'alun.customSkins.v1';
 const KEY_AMBIENT_MIX = 'alun.ambientMix.v1';
 const KEY_FAV_ARTISTS = 'alun.favoriteArtists.v1';
+const KEY_LIKED_TRACKS = 'alun.likedTracks.v1';
+const KEY_DISLIKED_IDS = 'alun.dislikedIds.v1';
+const KEY_BLOCKED_ARTISTS = 'alun.blockedArtists.v1';
+const KEY_SPEED_DIAL = 'alun.speedDial.v1';
+const KEY_CONTENT_FILTER = 'alun.contentFilter.v1';
+const KEY_TRACK_OVERRIDES = 'alun.trackOverrides.v1';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -293,4 +301,104 @@ export function loadFavoriteArtists(): string[] {
   } catch {
     return [];
   }
+}
+
+export function loadLikedTracks(): Track[] {
+  try {
+    const raw = localStorage.getItem(KEY_LIKED_TRACKS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLikedTracks(tracks: Track[]) {
+  try {
+    localStorage.setItem(KEY_LIKED_TRACKS, JSON.stringify(tracks));
+  } catch {}
+}
+
+export function loadDislikedIds(): string[] {
+  try {
+    const raw = localStorage.getItem(KEY_DISLIKED_IDS);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveDislikedIds(ids: string[]) {
+  try {
+    localStorage.setItem(KEY_DISLIKED_IDS, JSON.stringify(ids));
+  } catch {}
+}
+
+export function loadBlockedArtists(): string[] {
+  try {
+    const raw = localStorage.getItem(KEY_BLOCKED_ARTISTS);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveBlockedArtists(artists: string[]) {
+  try {
+    localStorage.setItem(KEY_BLOCKED_ARTISTS, JSON.stringify(artists));
+  } catch {}
+}
+
+export function loadSpeedDial(): SpeedDialItem[] {
+  try {
+    const raw = localStorage.getItem(KEY_SPEED_DIAL);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveSpeedDial(items: SpeedDialItem[]) {
+  try {
+    localStorage.setItem(KEY_SPEED_DIAL, JSON.stringify(items));
+  } catch {}
+}
+
+export function loadContentFilter(): ContentFilterSettings {
+  try {
+    const raw = localStorage.getItem(KEY_CONTENT_FILTER);
+    const parsed = raw ? (JSON.parse(raw) as Partial<ContentFilterSettings>) : {};
+    return {
+      hideVariants: parsed.hideVariants ?? true,
+      hideExplicit: parsed.hideExplicit ?? false,
+    };
+  } catch {
+    return { hideVariants: true, hideExplicit: false };
+  }
+}
+
+export function saveContentFilter(settings: ContentFilterSettings) {
+  try {
+    localStorage.setItem(KEY_CONTENT_FILTER, JSON.stringify(settings));
+  } catch {}
+}
+
+export function loadTrackOverrides(): Record<string, { title: string; artist: string }> {
+  try {
+    const raw = localStorage.getItem(KEY_TRACK_OVERRIDES);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveTrackOverrides(map: Record<string, { title: string; artist: string }>) {
+  try {
+    localStorage.setItem(KEY_TRACK_OVERRIDES, JSON.stringify(map));
+  } catch {}
 }

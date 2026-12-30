@@ -77,6 +77,8 @@ export interface Translations {
     stageLyricsHide: string;
     deck3d: string;
     deck2d: string;
+    deckVideo: string;
+    queueBtn: string;
     lyricsLabel: string;
     infoLabel: string;
     lyricsFetching: string;
@@ -108,6 +110,7 @@ export interface Translations {
   panels: {
     search: { eyebrow: string; title: string };
     playlist: { eyebrow: string; title: string };
+    queue: { eyebrow: string; title: string };
     rack: { eyebrow: string; title: string };
     mixtape: { eyebrow: string; title: string };
     lyrics: { eyebrow: string; title: string };
@@ -407,6 +410,8 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       stageLyricsHide: 'Tutup Lirik Panggung',
       deck3d: 'Dek 3D',
       deck2d: 'Dek 2D',
+      deckVideo: 'Video',
+      queueBtn: 'Antrean',
       lyricsLabel: 'LIRIK',
       infoLabel: 'INFO',
       lyricsFetching: 'Menarik lirik sinkron otomatis dari LRCLIB...',
@@ -439,6 +444,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
     panels: {
       search: { eyebrow: 'PENCARIAN & KATALOG', title: 'Cari Lagu & Saran Kaset' },
       playlist: { eyebrow: 'METROLIST · STREAMING · FILE', title: 'Impor & Putar Playlist' },
+      queue: { eyebrow: 'ANTREAN PUTAR AKTIF', title: 'Up Next & Antrean Lagu' },
       rack: { eyebrow: 'KOLEKSI TERPISAH', title: 'Rak Tersimpan & Unduhan PC' },
       mixtape: { eyebrow: 'STUDIO MIXTAPE', title: 'Rakit Mixtape Side A / Side B' },
       lyrics: { eyebrow: 'J-CARD LINER NOTES', title: 'Lirik Sinkron Lagu' },
@@ -748,6 +754,8 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       stageLyricsHide: 'Hide Stage Lyrics',
       deck3d: '3D Deck',
       deck2d: '2D Deck',
+      deckVideo: 'Video',
+      queueBtn: 'Queue',
       lyricsLabel: 'LYRICS',
       infoLabel: 'INFO',
       lyricsFetching: 'Fetching synced lyrics from LRCLIB...',
@@ -780,6 +788,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
     panels: {
       search: { eyebrow: 'DISCOVERY & CATALOG', title: 'Find Music & Picks' },
       playlist: { eyebrow: 'METROLIST · STREAMING · FILES', title: 'Playlist Import & Player' },
+      queue: { eyebrow: 'ACTIVE PLAYBACK QUEUE', title: 'Up Next Queue Manager' },
       rack: { eyebrow: 'SEPARATED LIBRARY', title: 'Saved Rack & PC Downloads' },
       mixtape: { eyebrow: 'MIXTAPE STUDIO', title: 'Build Side A / Side B Mixtape' },
       lyrics: { eyebrow: 'J-CARD LINER NOTES', title: 'Synced Track Lyrics' },

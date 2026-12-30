@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { AlunAudioEngine } from '../audio/engine';
 import { useI18n } from '../i18n/I18nContext';
 import { formatTime } from '../services/lrc';
+import { romanizeLyricsBatch } from '../services/online';
 import type { Track } from '../types/music';
 
 interface StageLyricsDeckProps {
@@ -37,6 +38,47 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const activeRowRef = useRef<HTMLButtonElement | null>(null);
   const [eqLevels, setEqLevels] = useState<number[]>(() => new Array(BAR_COUNT).fill(0.14));
+  const [showRomanized, setShowRomanized] = useState(false);
+  const [showTranslated, setShowTranslated] = useState(false);
+  const [assistLoading, setAssistLoading] = useState(false);
+  const [assistData, setAssistData] = useState<{
+    trackId: string;
+    locale: string;
+    romanized: string[];
+    translated: string[];
+  } | null>(null);
+
+  useEffect(() => {
+    setShowRomanized(false);
+    setShowTranslated(false);
+    setAssistData(null);
+  }, [track.id]);
+
+  const ensureLyricsAssist = async () => {
+    if (
+      assistData &&
+      assistData.trackId === track.id &&
+      assistData.locale === locale
+    ) {
+      return;
+    }
+    const texts = (track.lyrics ?? []).map((l) => l.text);
+    if (texts.length === 0) return;
+    setAssistLoading(true);
+    try {
+      const res = await romanizeLyricsBatch(texts, locale);
+      setAssistData({
+        trackId: track.id,
+        locale,
+        romanized: res.romanized,
+        translated: res.translated,
+      });
+    } catch {
+      // Ignore network hiccup
+    } finally {
+      setAssistLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!activeRowRef.current) return;
@@ -150,10 +192,38 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
             <span className={`mini-reel-dot ${isPlaying ? 'is-spinning' : ''}`} />
           </div>
           {lyrics.length > 0 && (
-            <span className="mono stage-lyrics-count">
-              {String(Math.max(1, activeLyricIdx + 1)).padStart(2, '0')}/
-              {String(lyrics.length).padStart(2, '0')}
-            </span>
+            <>
+              <button
+                type="button"
+                className={`chip-btn ${showRomanized ? 'active' : ''}`}
+                disabled={assistLoading}
+                onClick={() => {
+                  const next = !showRomanized;
+                  setShowRomanized(next);
+                  if (next) void ensureLyricsAssist();
+                }}
+                title={locale === 'id' ? 'Romanisasi aksara ke Latin' : 'Romanize script'}
+              >
+                {assistLoading && showRomanized ? '...' : 'Romaji'}
+              </button>
+              <button
+                type="button"
+                className={`chip-btn ${showTranslated ? 'active' : ''}`}
+                disabled={assistLoading}
+                onClick={() => {
+                  const next = !showTranslated;
+                  setShowTranslated(next);
+                  if (next) void ensureLyricsAssist();
+                }}
+                title={locale === 'id' ? 'Terjemahkan lirik' : 'Translate lyrics'}
+              >
+                {locale === 'id' ? 'Terjemah' : 'Translate'}
+              </button>
+              <span className="mono stage-lyrics-count">
+                {String(Math.max(1, activeLyricIdx + 1)).padStart(2, '0')}/
+                {String(lyrics.length).padStart(2, '0')}
+              </span>
+            </>
           )}
         </div>
       </div>
@@ -196,14 +266,24 @@ export const StageLyricsDeck: React.FC<StageLyricsDeckProps> = ({
                 {hasTimedLines && (
                   <span className="stage-lyric-stamp mono">{formatTime(lineSec)}</span>
                 )}
-                <span className="stage-lyric-copy">
-                  {line.text || '♪'}
-                  {isActive && hasTimedLines && (
-                    <span
-                      className="stage-lyric-sweep"
-                      style={{ transform: `scaleX(${lineProgress.toFixed(3)})` }}
-                      aria-hidden="true"
-                    />
+                <span className="stage-lyric-copy-wrap">
+                  <span className="stage-lyric-copy">
+                    {line.text || '♪'}
+                    {isActive && hasTimedLines && (
+                      <span
+                        className="stage-lyric-sweep"
+                        style={{ transform: `scaleX(${lineProgress.toFixed(3)})` }}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </span>
+                  {showRomanized && assistData?.romanized[idx] && (
+                    <span className="stage-lyric-sub mono">{assistData.romanized[idx]}</span>
+                  )}
+                  {showTranslated && assistData?.translated[idx] && (
+                    <span className="stage-lyric-sub stage-lyric-trans">
+                      {assistData.translated[idx]}
+                    </span>
                   )}
                 </span>
               </button>
