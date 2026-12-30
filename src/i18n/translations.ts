@@ -54,6 +54,7 @@ export interface Translations {
     emptyArtist: string;
     playing: string;
     paused: string;
+    buffering: string;
     playBtn: string;
     pauseBtn: string;
     prevBtn: string;
@@ -125,6 +126,14 @@ export interface Translations {
     saveToMixtapeBtn: string;
     tracksCountLabel: string;
     openShortcut: string;
+    sourcePickerLabel: string;
+    metrolistChooseBtn: string;
+    metrolistHint: string;
+    fileChooseBtn: string;
+    fileHint: string;
+    amazonHint: string;
+    showAllTracks: string;
+    showLessTracks: string;
   };
   searchPanel: {
     heading: string;
@@ -375,6 +384,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       emptyArtist: 'Cari lagu studio atau impor playlist',
       playing: 'MEMUTAR',
       paused: 'JEDA',
+      buffering: 'MEMUAT PITA...',
       playBtn: 'Putar lagu',
       pauseBtn: 'Jeda lagu',
       prevBtn: 'Lagu sebelumnya',
@@ -428,7 +438,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
     },
     panels: {
       search: { eyebrow: 'PENCARIAN & KATALOG', title: 'Cari Lagu & Saran Kaset' },
-      playlist: { eyebrow: 'LINK SPOTIFY & YOUTUBE', title: 'Impor & Putar Playlist' },
+      playlist: { eyebrow: 'METROLIST · STREAMING · FILE', title: 'Impor & Putar Playlist' },
       rack: { eyebrow: 'KOLEKSI TERPISAH', title: 'Rak Tersimpan & Unduhan PC' },
       mixtape: { eyebrow: 'STUDIO MIXTAPE', title: 'Rakit Mixtape Side A / Side B' },
       lyrics: { eyebrow: 'J-CARD LINER NOTES', title: 'Lirik Sinkron Lagu' },
@@ -436,18 +446,29 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       settings: { eyebrow: 'SISTEM & UPDATE', title: 'Pengaturan, Update GitHub & Cadangan' },
     },
     playlistPanel: {
-      pasteSectionTitle: 'Tempel Link Playlist Spotify atau YouTube',
+      pasteSectionTitle: 'Pilih Sumber Playlist atau Backup Metrolist',
       pasteFromClipboard: 'Tempel Clipboard',
       clipboardError: 'Clipboard kosong atau akses clipboard ditolak.',
       savedListHeading: 'Daftar Playlist Tersimpan',
       emptyPlaylists:
-        'Belum ada playlist diimpor. Tempel link Spotify atau YouTube di atas lalu tekan Impor Playlist.',
+        'Belum ada playlist diimpor. Pilih sumber platform di atas, unggah backup Metrolist (.zip/.db), atau unggah file CSV/TSV/M3U/JSON.',
       playAllBtn: '▶ Putar Semua',
       copyLinkBtn: 'Salin Link',
       copiedBadge: 'Link Tersalin!',
       saveToMixtapeBtn: '+ Jadikan Mixtape',
       tracksCountLabel: 'lagu',
-      openShortcut: 'Kelola & Putar Semua Playlist di Tab Playlist →',
+      openShortcut: 'Buka Hub Impor (Metrolist · Spotify · Apple · YT · File) →',
+      sourcePickerLabel: 'Impor playlist dari layanan musik, file, atau backup Metrolist',
+      metrolistChooseBtn: 'Pilih Backup Metrolist (.zip / .db)',
+      metrolistHint:
+        'Unggah atau seret file metrolist-backup-*.zip atau song.db di sini untuk menarik seluruh playlist & Lagu Disukai secara instan.',
+      fileChooseBtn: 'Pilih File (CSV, TSV, M3U, M3U8, JSON)',
+      fileHint:
+        'Mendukung file ekspor Exportify, Soundiiz, TuneMyMusic, M3U/M3U8, TSV, atau tempel daftar lagu manual di bawah.',
+      amazonHint:
+        'Catatan: Amazon Music sering memblokir tautan otomatis tanpa login; jika gagal, ekspor ke CSV/M3U lalu unggah lewat menu File atau Teks.',
+      showAllTracks: 'Lihat semua',
+      showLessTracks: 'Ringkas',
     },
     searchPanel: {
       heading: 'Cari Lagu Studio Resmi',
@@ -457,7 +478,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       loadingMsg: 'Mencari dan memprioritaskan rilis studio resmi...',
       errorPrefix: 'Gagal memuat pencarian:',
       emptyMsg: 'Tidak ada lagu yang cocok untuk kueri tersebut.',
-      playlistHeading: 'Impor Playlist via Link YouTube / Spotify',
+      playlistHeading: 'Impor Playlist (Metrolist · Spotify · Apple · YT · Deezer · File)',
       modeLink: 'Mode Link URL',
       modeBulk: 'Tempel CSV / Teks',
       playlistPlaceholder: 'Tempel link playlist YouTube atau Spotify (https://...)...',
@@ -704,6 +725,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       emptyArtist: 'Search studio tracks or import a playlist',
       playing: 'PLAYING',
       paused: 'PAUSED',
+      buffering: 'LOADING TAPE...',
       playBtn: 'Play track',
       pauseBtn: 'Pause track',
       prevBtn: 'Previous track',
@@ -757,7 +779,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
     },
     panels: {
       search: { eyebrow: 'DISCOVERY & CATALOG', title: 'Find Music & Picks' },
-      playlist: { eyebrow: 'SPOTIFY & YOUTUBE LINKS', title: 'Playlist Import & Player' },
+      playlist: { eyebrow: 'METROLIST · STREAMING · FILES', title: 'Playlist Import & Player' },
       rack: { eyebrow: 'SEPARATED LIBRARY', title: 'Saved Rack & PC Downloads' },
       mixtape: { eyebrow: 'MIXTAPE STUDIO', title: 'Build Side A / Side B Mixtape' },
       lyrics: { eyebrow: 'J-CARD LINER NOTES', title: 'Synced Track Lyrics' },
@@ -765,18 +787,29 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       settings: { eyebrow: 'SYSTEM & UPDATES', title: 'Settings, GitHub Updates & Backup' },
     },
     playlistPanel: {
-      pasteSectionTitle: 'Paste or Copy Spotify / YouTube Playlist Link',
+      pasteSectionTitle: 'Choose Playlist Source or Metrolist Backup',
       pasteFromClipboard: 'Paste Clipboard',
       clipboardError: 'Clipboard is empty or blocked.',
       savedListHeading: 'Imported Playlists',
       emptyPlaylists:
-        'No imported playlists yet. Paste a Spotify or YouTube link above and click Import Playlist.',
+        'No imported playlists yet. Choose a platform above, upload a Metrolist backup (.zip/.db), or load a CSV/TSV/M3U/JSON file.',
       playAllBtn: '▶ Play All',
       copyLinkBtn: 'Copy Link',
       copiedBadge: 'Copied!',
       saveToMixtapeBtn: '+ Create Mixtape',
       tracksCountLabel: 'tracks',
-      openShortcut: 'Manage Links & Play Full Playlists in Playlists Tab →',
+      openShortcut: 'Open Multi-Source Hub (Metrolist · Spotify · Apple · YT · File) →',
+      sourcePickerLabel: 'Import playlists from music services, local files, or Metrolist backups',
+      metrolistChooseBtn: 'Select Metrolist Backup (.zip / .db)',
+      metrolistHint:
+        'Upload or drop your metrolist-backup-*.zip or song.db file here to extract every playlist and Liked Songs locally in one click.',
+      fileChooseBtn: 'Select File (CSV, TSV, M3U, M3U8, JSON)',
+      fileHint:
+        'Supports CSV, TSV, M3U/M3U8, JSON exports from Soundiiz, TuneMyMusic, or Exportify, or paste track lines below.',
+      amazonHint:
+        'Note: Amazon Music often blocks unauthenticated playlist links. If blocked, export as CSV/M3U and load it via File or Text.',
+      showAllTracks: 'Show all',
+      showLessTracks: 'Collapse',
     },
     searchPanel: {
       heading: 'Search Official Studio Tracks',
@@ -786,7 +819,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       loadingMsg: 'Searching and ranking official studio releases...',
       errorPrefix: 'Search failed:',
       emptyMsg: 'No tracks matched that query.',
-      playlistHeading: 'Import Playlist via YouTube / Spotify Link',
+      playlistHeading: 'Import Playlist (Metrolist · Spotify · Apple · YT · File)',
       modeLink: 'URL Link Mode',
       modeBulk: 'Paste CSV / Text',
       playlistPlaceholder: 'Paste a public YouTube or Spotify playlist link (https://...)...',

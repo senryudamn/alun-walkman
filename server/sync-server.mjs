@@ -14,7 +14,7 @@ import fsp from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Readable } from 'node:stream';
@@ -23,10 +23,12 @@ import { Innertube } from 'youtubei.js';
 import {
   detectPlaylistSource,
   parseBulkTrackLines,
+  parsePlaylistFileContent,
   rankOfficialCatalogItems,
   sanitizeArtistName,
   sanitizeTrackTitle,
 } from './catalogRanker.mjs';
+import { parseMetrolistBackupBuffer } from './metrolistParser.mjs';
 import {
   buildRecommendationQueries,
   CONDITION_PRESETS,
@@ -95,7 +97,7 @@ function readAppVersion() {
   } catch {
     // Fallback
   }
-  return '0.4.0';
+  return '0.5.0';
 }
 
 const APP_VERSION = readAppVersion();
@@ -250,15 +252,26 @@ function buildBoundedRangeHeader(rawRange, totalBytes) {
   return `bytes=${start}-${totalBytes ? Math.min(end, totalBytes - 1) : end}`;
 }
 
-/** @type {Map<string, Promise<string>>} */
-const streamCacheJobs = new Map();
+function getCachedStreamEntry(videoId) {
+  const mp3Path = path.join(STREAM_CACHE_DIR, `${videoId}.mp3`);
+  if (fs.existsSync(mp3Path)) {
+    const st = fs.statSync(mp3Path);
+    if (st.size > 16384) return { path: mp3Path, mimeType: 'audio/mpeg' };
+  }
+  const m4aPath = path.join(STREAM_CACHE_DIR, `${videoId}.m4a`);
+  if (fs.existsSync(m4aPath)) {
+    const st = fs.statSync(m4aPath);
+    if (st.size > 16384) return { path: m4aPath, mimeType: 'audio/mp4' };
+  }
+  return null;
+}
 
-async function pruneStreamCacheDir(maxFiles = 35) {
+async function pruneStreamCacheDir(maxFiles = 40) {
   try {
     const entries = await fsp.readdir(STREAM_CACHE_DIR, { withFileTypes: true });
     const cached = [];
     for (const ent of entries) {
-      if (!ent.isFile() || !/\.(m4a|mp4|webm)$/i.test(ent.name) || ent.name.includes('.part')) continue;
+      if (!ent.isFile() || !/\.(mp3|m4a|mp4|webm)$/i.test(ent.name) || ent.name.includes('.part')) continue;
       const fp = path.join(STREAM_CACHE_DIR, ent.name);
       const st = await fsp.stat(fp).catch(() => null);
       if (st) cached.push({ fp, mtimeMs: st.mtimeMs });
@@ -277,24 +290,22 @@ async function ensureStreamCached(videoId) {
   if (!VIDEO_ID_RE.test(videoId)) {
     throw new Error('ID stream tidak valid.');
   }
-  const targetPath = path.join(STREAM_CACHE_DIR, `${videoId}.m4a`);
-  if (fs.existsSync(targetPath)) {
-    const st = await fsp.stat(targetPath).catch(() => null);
-    if (st && st.size > 16384) return targetPath;
-  }
+  const existing = getCachedStreamEntry(videoId);
+  if (existing) return existing.path;
 
   const inflight = streamCacheJobs.get(videoId);
   if (inflight) return inflight;
 
   const job = (async () => {
     await fsp.mkdir(STREAM_CACHE_DIR, { recursive: true });
+    const targetPath = path.join(STREAM_CACHE_DIR, `${videoId}.m4a`);
     const stamp = `${videoId}-${Date.now()}`;
     const partPrefix = path.join(STREAM_CACHE_DIR, `${stamp}.part`);
     const outputTemplate = `${partPrefix}.%(ext)s`;
-    const jsArgs = await getYtDlpJsArgs();
     const ffArgs = FFMPEG_INFO.bundled ? ['--ffmpeg-location', path.dirname(FFMPEG_BIN)] : [];
-    const args = [
-      ...jsArgs,
+    const fastArgs = [
+      '--extractor-args',
+      'youtube:player_client=ios,visionos',
       ...ffArgs,
       '-f',
       'ba[protocol=m3u8_native]/ba[protocol*=m3u8]/best[protocol*=m3u8]/bestaudio[ext=m4a]/bestaudio',
@@ -307,7 +318,27 @@ async function ensureStreamCached(videoId) {
     ];
 
     try {
-      await execFileAsync(YTDLP_BIN, args, { timeout: 60000, maxBuffer: 4 * 1024 * 1024 });
+      try {
+        await execFileAsync(YTDLP_BIN, fastArgs, { timeout: 45000, maxBuffer: 4 * 1024 * 1024 });
+      } catch {
+        const jsArgs = await getYtDlpJsArgs();
+        await execFileAsync(
+          YTDLP_BIN,
+          [
+            ...jsArgs,
+            ...ffArgs,
+            '-f',
+            'ba[protocol=m3u8_native]/ba[protocol*=m3u8]/best[protocol*=m3u8]/bestaudio[ext=m4a]/bestaudio',
+            '--no-warnings',
+            '--no-playlist',
+            '--force-overwrites',
+            '-o',
+            outputTemplate,
+            `https://www.youtube.com/watch?v=${videoId}`,
+          ],
+          { timeout: 60000, maxBuffer: 4 * 1024 * 1024 }
+        );
+      }
       const files = await fsp.readdir(STREAM_CACHE_DIR);
       const produced = files.find((name) => name.startsWith(`${stamp}.part.`));
       if (!produced) {
@@ -331,6 +362,155 @@ async function ensureStreamCached(videoId) {
 
   streamCacheJobs.set(videoId, job);
   return job;
+}
+
+/**
+ * Live-transcode audio via yt-dlp -> ffmpeg stdout MP3 pipe so playback begins
+ * as soon as the first ~3s audio frames arrive, while simultaneously caching
+ * to STREAM_CACHE_DIR/${videoId}.mp3 and killing child processes immediately on abort.
+ */
+function streamLiveMp3AndCache(videoId, req, res) {
+  return new Promise((resolve, reject) => {
+    fs.mkdirSync(STREAM_CACHE_DIR, { recursive: true });
+    const partPath = path.join(
+      STREAM_CACHE_DIR,
+      `${videoId}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp3.part`
+    );
+    const finalPath = path.join(STREAM_CACHE_DIR, `${videoId}.mp3`);
+
+    const ytArgs = [
+      '--extractor-args',
+      'youtube:player_client=ios,visionos',
+      '-f',
+      'ba[protocol*=m3u8]/bestaudio[ext=m4a]/bestaudio',
+      '--no-warnings',
+      '--no-playlist',
+      '--quiet',
+      '-o',
+      '-',
+      `https://www.youtube.com/watch?v=${videoId}`,
+    ];
+    const ffArgs = [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-i',
+      'pipe:0',
+      '-vn',
+      '-c:a',
+      'libmp3lame',
+      '-b:a',
+      '192k',
+      '-f',
+      'mp3',
+      'pipe:1',
+    ];
+
+    const ytProc = spawn(YTDLP_BIN, ytArgs, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const ffProc = spawn(FFMPEG_BIN, ffArgs, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const partStream = fs.createWriteStream(partPath);
+
+    let settled = false;
+    let aborted = false;
+    let headersSent = false;
+    let totalBytes = 0;
+
+    const killChildren = () => {
+      try {
+        if (!ytProc.killed) ytProc.kill('SIGKILL');
+      } catch {}
+      try {
+        if (!ffProc.killed) ffProc.kill('SIGKILL');
+      } catch {}
+    };
+
+    const cleanupPart = () => {
+      try {
+        partStream.destroy();
+      } catch {}
+      fsp.rm(partPath, { force: true }).catch(() => {});
+    };
+
+    const onClientAbort = () => {
+      if (settled) return;
+      aborted = true;
+      settled = true;
+      killChildren();
+      cleanupPart();
+      resolve({ aborted: true });
+    };
+
+    req.on('close', onClientAbort);
+    res.on('close', onClientAbort);
+
+    ytProc.stdout.pipe(ffProc.stdin);
+    ffProc.stdin.on('error', () => {});
+    ytProc.stdout.on('error', () => {});
+
+    ffProc.stdout.on('data', (chunk) => {
+      if (aborted) return;
+      if (!headersSent) {
+        headersSent = true;
+        res.writeHead(200, {
+          'Content-Type': 'audio/mpeg',
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*',
+        });
+      }
+      totalBytes += chunk.length;
+      if (!res.destroyed && res.writable) {
+        res.write(chunk);
+      }
+      if (!partStream.destroyed && partStream.writable) {
+        partStream.write(chunk);
+      }
+    });
+
+    const failEarly = (errMsg) => {
+      if (settled) return;
+      settled = true;
+      req.off('close', onClientAbort);
+      res.off('close', onClientAbort);
+      killChildren();
+      cleanupPart();
+      if (headersSent) {
+        if (!res.destroyed) res.end();
+        resolve({ aborted: false, incomplete: true });
+      } else {
+        reject(new Error(errMsg));
+      }
+    };
+
+    ytProc.on('error', (err) => failEarly(err.message));
+    ffProc.on('error', (err) => failEarly(err.message));
+
+    ffProc.on('close', async (code) => {
+      if (settled || aborted) return;
+      settled = true;
+      req.off('close', onClientAbort);
+      res.off('close', onClientAbort);
+      if (totalBytes > 16384 && code === 0) {
+        if (!res.destroyed) res.end();
+        partStream.end(async () => {
+          try {
+            await fsp.rename(partPath, finalPath);
+            void pruneStreamCacheDir();
+          } catch {
+            cleanupPart();
+          }
+          resolve({ aborted: false, cached: true });
+        });
+      } else {
+        cleanupPart();
+        if (headersSent) {
+          if (!res.destroyed) res.end();
+          resolve({ aborted: false, incomplete: true });
+        } else {
+          reject(new Error(`Live audio stream exited with code ${code ?? -1}.`));
+        }
+      }
+    });
+  });
 }
 
 async function probeStreamCandidate(url, ua = IOS_UA, totalBytes = null) {
@@ -574,13 +754,37 @@ async function matchQueriesInBatches(queries, concurrency = 4) {
   return results;
 }
 
+const PLAYLIST_BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim();
+}
+
+async function resolvePlaylistShortlink(url) {
+  try {
+    const res = await fetch(url, {
+      redirect: 'follow',
+      headers: { 'User-Agent': PLAYLIST_BROWSER_UA },
+      signal: AbortSignal.timeout(8000),
+    });
+    res.body?.cancel().catch(() => {});
+    return res.url || url;
+  } catch {
+    return url;
+  }
+}
+
 async function importSpotifyUrl(entityType, id) {
   const embedUrl = `https://open.spotify.com/embed/${entityType}/${id}`;
   const res = await fetch(embedUrl, {
-    headers: {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    },
+    headers: { 'User-Agent': PLAYLIST_BROWSER_UA },
   });
   if (!res.ok) {
     throw new Error(`Halaman Spotify mengembalikan status ${res.status}.`);
@@ -603,7 +807,7 @@ async function importSpotifyUrl(entityType, id) {
     rawTracks = [entity];
   }
 
-  const limited = rawTracks.slice(0, 30);
+  const limited = rawTracks.slice(0, 40);
   const queries = limited
     .map((t) => `${String(t.subtitle || '').replace(/\u00a0/g, ' ')} ${String(t.title || '')}`.trim())
     .filter(Boolean);
@@ -615,6 +819,253 @@ async function importSpotifyUrl(entityType, id) {
     requestedCount: rawTracks.length,
     items,
   };
+}
+
+async function importAppleMusicUrl(pageUrl, entityType = 'playlist') {
+  const res = await fetch(pageUrl, {
+    headers: { 'User-Agent': PLAYLIST_BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!res.ok) {
+    throw new Error(`Halaman Apple Music mengembalikan status ${res.status}.`);
+  }
+  const html = await res.text();
+  const ogMatch = /<meta property="og:title" content="([^"]+)"/i.exec(html);
+  let playlistTitle = ogMatch ? decodeHtmlEntities(ogMatch[1]).replace(/\s+on Apple Music$/i, '') : 'Apple Music Mixtape';
+
+  const queries = [];
+  const seen = new Set();
+
+  const serializedMatch = /<script[^>]*id="serialized-server-data"[^>]*>([\s\S]*?)<\/script>/i.exec(html);
+  if (serializedMatch) {
+    try {
+      const json = JSON.parse(serializedMatch[1]);
+      const visit = (node) => {
+        if (!node || typeof node !== 'object') return;
+        if (Array.isArray(node)) {
+          for (const entry of node) visit(entry);
+          return;
+        }
+        if (
+          typeof node.title === 'string' &&
+          (typeof node.artistName === 'string' || Array.isArray(node.subtitleLinks)) &&
+          (node.trackNumber !== undefined ||
+            node.duration !== undefined ||
+            node.contentDescriptor?.kind === 'song' ||
+            String(node.id || '').includes('songs'))
+        ) {
+          const title = node.title.trim();
+          const artist =
+            typeof node.artistName === 'string'
+              ? node.artistName.trim()
+              : String(node.subtitleLinks?.[0]?.title || '').trim();
+          const q = artist ? `${artist} - ${title}` : title;
+          const key = q.toLowerCase();
+          if (title && !seen.has(key)) {
+            seen.add(key);
+            queries.push(q);
+          }
+        }
+        for (const k of Object.keys(node)) {
+          visit(node[k]);
+        }
+      };
+      visit(json);
+    } catch {
+      // Fallback below
+    }
+  }
+
+  if (queries.length === 0) {
+    const ldRe = /<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi;
+    let m;
+    while ((m = ldRe.exec(html)) !== null) {
+      try {
+        const ld = JSON.parse(m[1]);
+        if (ld?.name && playlistTitle === 'Apple Music Mixtape') {
+          playlistTitle = String(ld.name);
+        }
+        const tracks = Array.isArray(ld?.track) ? ld.track : Array.isArray(ld?.tracks) ? ld.tracks : [];
+        for (const tr of tracks) {
+          const title = String(tr?.name || '').trim();
+          const artist = String(tr?.byArtist?.name || ld?.byArtist?.name || '').trim();
+          const q = artist ? `${artist} - ${title}` : title;
+          if (title && !seen.has(q.toLowerCase())) {
+            seen.add(q.toLowerCase());
+            queries.push(q);
+          }
+        }
+      } catch {}
+    }
+  }
+
+  if (queries.length === 0) {
+    throw new Error('Tidak ada daftar lagu yang terbaca dari tautan Apple Music ini.');
+  }
+
+  const items = await matchQueriesInBatches(queries.slice(0, 40), 4);
+  return {
+    playlistTitle,
+    sourceKind: `apple-${entityType}`,
+    requestedCount: queries.length,
+    items,
+  };
+}
+
+async function importDeezerUrl(entityType, id) {
+  const endpoint =
+    entityType === 'album'
+      ? `https://api.deezer.com/album/${id}`
+      : entityType === 'track'
+        ? `https://api.deezer.com/track/${id}`
+        : `https://api.deezer.com/playlist/${id}`;
+  const res = await fetch(endpoint, {
+    headers: { 'User-Agent': PLAYLIST_BROWSER_UA },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    throw new Error(`API publik Deezer mengembalikan status ${res.status}.`);
+  }
+  const data = await res.json();
+  if (data?.error) {
+    throw new Error(data.error.message || 'Playlist Deezer bersifat privat atau tidak ditemukan.');
+  }
+  const playlistTitle = String(data.title || 'Deezer Playlist');
+  const rawTracks =
+    entityType === 'track'
+      ? [data]
+      : Array.isArray(data?.tracks?.data)
+        ? data.tracks.data
+        : [];
+  const defaultArtist = String(data?.artist?.name || '');
+  const queries = rawTracks
+    .slice(0, 40)
+    .map((t) => {
+      const artist = String(t?.artist?.name || defaultArtist).trim();
+      const title = String(t?.title || '').trim();
+      return artist ? `${artist} - ${title}` : title;
+    })
+    .filter(Boolean);
+
+  if (queries.length === 0) {
+    throw new Error('Daftar lagu Deezer kosong atau tidak tersedia untuk publik.');
+  }
+  const items = await matchQueriesInBatches(queries, 4);
+  return {
+    playlistTitle,
+    sourceKind: `deezer-${entityType}`,
+    requestedCount: rawTracks.length,
+    items,
+  };
+}
+
+async function importTidalUrl(entityType, id) {
+  const pathSeg = entityType === 'album' ? 'albums' : entityType === 'track' ? 'tracks' : 'playlists';
+  const embedUrl = `https://embed.tidal.com/${pathSeg}/${id}`;
+  const browseUrl = `https://tidal.com/browse/${entityType}/${id}`;
+  const [res, pageRes] = await Promise.all([
+    fetch(embedUrl, {
+      headers: { 'User-Agent': PLAYLIST_BROWSER_UA },
+      signal: AbortSignal.timeout(12000),
+    }),
+    fetch(browseUrl, {
+      headers: { 'User-Agent': PLAYLIST_BROWSER_UA },
+      signal: AbortSignal.timeout(6000),
+    }).catch(() => null),
+  ]);
+  if (!res.ok) {
+    throw new Error(`Halaman Tidal mengembalikan status ${res.status}.`);
+  }
+  const html = await res.text();
+  let playlistTitle = 'Tidal Playlist';
+  if (pageRes && pageRes.ok) {
+    const pageHtml = await pageRes.text().catch(() => '');
+    const ogTitle =
+      /<meta[^>]*property="og:title"[^>]*content="([^"]+)"/i.exec(pageHtml) ||
+      /<meta[^>]*content="([^"]+)"[^>]*property="og:title"/i.exec(pageHtml);
+    if (ogTitle?.[1]) {
+      playlistTitle = decodeHtmlEntities(ogTitle[1]).replace(/\s+on TIDAL$/i, '');
+    }
+  }
+  if (playlistTitle === 'Tidal Playlist') {
+    const titleMatch = /<title>([^<]+)<\/title>/i.exec(html);
+    const cleaned = titleMatch ? decodeHtmlEntities(titleMatch[1]).replace(/\s*[|·-]\s*TIDAL.*$/i, '') : '';
+    if (cleaned && !/^tidal\s*embed/i.test(cleaned)) {
+      playlistTitle = cleaned;
+    }
+  }
+
+  const queries = [];
+  const seen = new Set();
+  const metaMatch = /window\.tidalMediaSessionMetadata\s*=\s*(\{[\s\S]*?\});/.exec(html);
+  if (metaMatch) {
+    try {
+      const mapObj = JSON.parse(metaMatch[1]);
+      for (const entry of Object.values(mapObj)) {
+        const title = String(entry?.title || '').trim();
+        const artist = String(entry?.artist || '').trim();
+        const album = String(entry?.album || '').trim();
+        if (entityType === 'album' && album && playlistTitle === 'Tidal Playlist') {
+          playlistTitle = album;
+        }
+        const q = artist ? `${artist} - ${title}` : title;
+        if (title && !seen.has(q.toLowerCase())) {
+          seen.add(q.toLowerCase());
+          queries.push(q);
+        }
+      }
+    } catch {}
+  }
+
+  if (queries.length === 0) {
+    throw new Error('Metadata lagu Tidal tidak dapat dibaca (pastikan tautan publik).');
+  }
+
+  const items = await matchQueriesInBatches(queries.slice(0, 40), 4);
+  return {
+    playlistTitle,
+    sourceKind: `tidal-${entityType}`,
+    requestedCount: queries.length,
+    items,
+  };
+}
+
+async function importAmazonMusicUrl(pageUrl, entityType = 'playlist') {
+  try {
+    const res = await fetch(pageUrl, {
+      headers: { 'User-Agent': PLAYLIST_BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+      signal: AbortSignal.timeout(7000),
+    });
+    if (res.ok) {
+      const html = await res.text();
+      const ogTitle = /<meta property="og:title" content="([^"]+)"/i.exec(html);
+      const playlistTitle = ogTitle
+        ? decodeHtmlEntities(ogTitle[1]).replace(/\s+on Amazon Music.*$/i, '')
+        : 'Amazon Music Mixtape';
+      const ldMatch = /<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/i.exec(html);
+      if (ldMatch) {
+        const ld = JSON.parse(ldMatch[1]);
+        const tracks = Array.isArray(ld?.track) ? ld.track : [];
+        const queries = tracks
+          .map((t) => `${String(t?.byArtist?.name || '')} - ${String(t?.name || '')}`.trim())
+          .filter((q) => q.length > 3);
+        if (queries.length > 0) {
+          const items = await matchQueriesInBatches(queries.slice(0, 40), 4);
+          return {
+            playlistTitle,
+            sourceKind: `amazon-${entityType}`,
+            requestedCount: queries.length,
+            items,
+          };
+        }
+      }
+    }
+  } catch {
+    // Amazon Music often blocks headless/unauthenticated scraping cleanly
+  }
+  throw new Error(
+    'Amazon Music memblokir pengambilan daftar tanpa login browser. Ekspor playlist sebagai file CSV/M3U lalu impor lewat menu "File atau Teks".'
+  );
 }
 
 async function downloadCoverTemp(videoId, coverTempPath) {
@@ -968,7 +1419,7 @@ function sendJson(res, status, data) {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Alun-Filename',
   });
   res.end(JSON.stringify(data));
 }
@@ -1051,7 +1502,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Alun-Filename',
     });
     res.end();
     return;
@@ -1172,18 +1623,43 @@ const server = http.createServer(async (req, res) => {
   if (reqUrl.pathname === '/api/playlist/import') {
     try {
       const body = req.method === 'POST' ? await readJsonBody(req) : {};
-      const url = String(body.url ?? reqUrl.searchParams.get('url') ?? '').trim();
+      let url = String(body.url ?? reqUrl.searchParams.get('url') ?? '').trim();
       const rawText = String(body.text ?? '').trim();
 
-      const detected = detectPlaylistSource(url);
+      let detected = detectPlaylistSource(url);
+      if (detected.kind === 'spotify-shortlink' || detected.kind === 'deezer-shortlink') {
+        url = await resolvePlaylistShortlink(url);
+        detected = detectPlaylistSource(url);
+      }
+
       if (detected.kind === 'youtube-playlist') {
         const result = await importYoutubePlaylist(detected.url);
-        sendJson(res, 200, result);
+        sendJson(res, 200, { ...result, sourceUrl: detected.url });
         return;
       }
-      if (detected.kind.startsWith('spotify-')) {
+      if (detected.kind.startsWith('spotify-') && detected.id) {
         const result = await importSpotifyUrl(detected.entityType, detected.id);
-        sendJson(res, 200, result);
+        sendJson(res, 200, { ...result, sourceUrl: detected.url });
+        return;
+      }
+      if (detected.kind.startsWith('apple-')) {
+        const result = await importAppleMusicUrl(detected.url, detected.entityType);
+        sendJson(res, 200, { ...result, sourceUrl: detected.url });
+        return;
+      }
+      if (detected.kind.startsWith('deezer-') && detected.id) {
+        const result = await importDeezerUrl(detected.entityType, detected.id);
+        sendJson(res, 200, { ...result, sourceUrl: detected.url });
+        return;
+      }
+      if (detected.kind.startsWith('tidal-')) {
+        const result = await importTidalUrl(detected.entityType, detected.id);
+        sendJson(res, 200, { ...result, sourceUrl: detected.url });
+        return;
+      }
+      if (detected.kind.startsWith('amazon-')) {
+        const result = await importAmazonMusicUrl(detected.url, detected.entityType);
+        sendJson(res, 200, { ...result, sourceUrl: detected.url });
         return;
       }
       if (rawText) {
@@ -1203,11 +1679,72 @@ const server = http.createServer(async (req, res) => {
       }
 
       sendJson(res, 400, {
-        error: 'Masukkan tautan playlist publik atau tempel daftar lagu (Artis - Judul).',
+        error:
+          'Masukkan tautan playlist publik (YouTube, Spotify, Apple Music, Deezer, Tidal) atau tempel daftar lagu.',
       });
     } catch (err) {
       sendJson(res, 502, {
         error: err instanceof Error ? err.message : 'Gagal mengimpor playlist.',
+      });
+    }
+    return;
+  }
+
+  if (reqUrl.pathname === '/api/playlist/import-file' && req.method === 'POST') {
+    try {
+      const rawName = String(req.headers['x-alun-filename'] || 'playlist-import.txt');
+      let fileName = rawName;
+      try {
+        fileName = decodeURIComponent(rawName);
+      } catch {}
+
+      const buf = await readRawBody(req, 64 * 1024 * 1024);
+      if (!buf || buf.length === 0) {
+        sendJson(res, 400, { error: 'File kosong atau gagal diunggah.' });
+        return;
+      }
+
+      const isZipMagic = buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b;
+      const isSqliteMagic = buf.length >= 16 && buf.subarray(0, 15).toString('utf8') === 'SQLite format 3';
+
+      if (isZipMagic || isSqliteMagic || /\.(zip|db)$/i.test(fileName)) {
+        const playlists = await parseMetrolistBackupBuffer(buf, fileName);
+        sendJson(res, 200, { ok: true, multiple: true, playlists });
+        return;
+      }
+
+      const text = buf.toString('utf8');
+      const sections = parsePlaylistFileContent(fileName, text);
+      if (!sections || sections.length === 0) {
+        sendJson(res, 400, { error: 'Tidak ada playlist atau daftar lagu yang terbaca di dalam file.' });
+        return;
+      }
+
+      const playlists = [];
+      for (const sec of sections) {
+        let items = Array.isArray(sec.directItems) && sec.directItems.length > 0 ? sec.directItems : [];
+        if (items.length === 0 && Array.isArray(sec.queries) && sec.queries.length > 0) {
+          items = await matchQueriesInBatches(sec.queries.slice(0, 50), 4);
+        }
+        if (items.length > 0) {
+          playlists.push({
+            playlistTitle: sec.title,
+            sourceKind: sec.sourceKind || 'text-list',
+            requestedCount: sec.queries?.length || items.length,
+            items,
+          });
+        }
+      }
+
+      if (playlists.length === 0) {
+        sendJson(res, 404, { error: 'Lagu di dalam file tidak ditemukan di katalog.' });
+        return;
+      }
+
+      sendJson(res, 200, { ok: true, multiple: true, playlists });
+    } catch (err) {
+      sendJson(res, 500, {
+        error: err instanceof Error ? err.message : 'Gagal membaca file backup atau playlist.',
       });
     }
     return;
@@ -1571,48 +2108,34 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const cachedFile = path.join(STREAM_CACHE_DIR, `${videoId}.m4a`);
-    if (fs.existsSync(cachedFile)) {
-      serveLocalFileWithRange(req, res, cachedFile, 'audio/mp4');
+    const cachedEntry = getCachedStreamEntry(videoId);
+    if (cachedEntry) {
+      serveLocalFileWithRange(req, res, cachedEntry.path, cachedEntry.mimeType);
       return;
     }
 
+    const rangeHeader = String(req.headers.range || '').trim();
+    const isInitialByteRequest = !rangeHeader || rangeHeader.startsWith('bytes=0-');
+
     try {
-      let resolved;
-      try {
-        resolved = await resolveAudioUrl(videoId);
-      } catch {
-        const readyFile = await ensureStreamCached(videoId);
-        serveLocalFileWithRange(req, res, readyFile, 'audio/mp4');
-        return;
-      }
-
-      const boundedRange = buildBoundedRangeHeader(req.headers.range, resolved.totalBytes);
-      const upstream = await fetch(resolved.url, {
-        headers: {
-          Range: boundedRange,
-          'User-Agent': IOS_UA,
-        },
-      });
-      if (!upstream.ok && upstream.status !== 206) {
-        streamCache.delete(videoId);
-        const readyFile = await ensureStreamCached(videoId);
-        serveLocalFileWithRange(req, res, readyFile, 'audio/mp4');
-        return;
-      }
-
-      const contentRange = upstream.headers.get('content-range');
-      if (contentRange) {
-        const totalMatch = /\/(\d+)$/.exec(contentRange);
-        if (totalMatch) {
-          resolved.totalBytes = Number.parseInt(totalMatch[1], 10);
+      if (isInitialByteRequest) {
+        try {
+          await streamLiveMp3AndCache(videoId, req, res);
+          return;
+        } catch {
+          // Fall through cleanly to full cache or InnerTube progressive fallback
         }
       }
-      streamResponse(upstream, resolved.mimeType, res);
+
+      const readyFile = await ensureStreamCached(videoId);
+      const mimeType = readyFile.endsWith('.mp3') ? 'audio/mpeg' : 'audio/mp4';
+      serveLocalFileWithRange(req, res, readyFile, mimeType);
     } catch (err) {
-      sendJson(res, 502, {
-        error: err instanceof Error ? err.message : 'Gagal memutar stream audio.',
-      });
+      if (!res.headersSent) {
+        sendJson(res, 502, {
+          error: err instanceof Error ? err.message : 'Gagal memutar stream audio.',
+        });
+      }
     }
     return;
   }

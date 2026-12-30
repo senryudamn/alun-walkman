@@ -82,10 +82,33 @@ export type RackFilterTab = 'saved' | 'downloaded';
 export type ThemeMode = 'dark' | 'light';
 export type RepeatMode = 'off' | 'all' | 'one';
 
+export type PlaylistSourceKind =
+  | 'youtube-playlist'
+  | 'spotify-playlist'
+  | 'spotify-album'
+  | 'spotify-track'
+  | 'apple-playlist'
+  | 'apple-album'
+  | 'apple-song'
+  | 'deezer-playlist'
+  | 'deezer-album'
+  | 'deezer-track'
+  | 'tidal-playlist'
+  | 'tidal-album'
+  | 'tidal-track'
+  | 'amazon-playlist'
+  | 'amazon-album'
+  | 'metrolist-backup'
+  | 'file-csv'
+  | 'file-tsv'
+  | 'file-m3u'
+  | 'file-json'
+  | 'text-list';
+
 export interface ImportedPlaylist {
   id: string;
   title: string;
-  sourceKind: 'youtube-playlist' | 'spotify-playlist' | 'spotify-album' | 'spotify-track' | 'text-list';
+  sourceKind: PlaylistSourceKind | string;
   sourceUrl?: string;
   tracks: Track[];
   createdAt: number;

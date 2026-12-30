@@ -200,6 +200,7 @@ export async function importPlaylistCatalog(payload: {
     error?: string;
     playlistTitle?: string;
     sourceKind?: string;
+    sourceUrl?: string;
     requestedCount?: number;
     items?: YtSearchItem[];
   };
@@ -210,10 +211,49 @@ export async function importPlaylistCatalog(payload: {
   return {
     playlistTitle: body.playlistTitle || 'Mixtape Impor',
     sourceKind: body.sourceKind || 'playlist',
-    sourceUrl: payload.url?.trim() || undefined,
+    sourceUrl: body.sourceUrl || payload.url?.trim() || undefined,
     requestedCount: body.requestedCount ?? items.length,
     tracks: items.filter((i) => Boolean(i.videoId)).map((i, idx) => mapServerItemToTrack(i, idx, base)),
   };
+}
+
+export async function importPlaylistFile(file: File): Promise<PlaylistImportResult[]> {
+  const base = getApiBaseUrl();
+  const buffer = await file.arrayBuffer();
+  const res = await fetchBackend('/api/playlist/import-file', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-Alun-Filename': encodeURIComponent(file.name || 'playlist.txt'),
+    },
+    body: buffer,
+  });
+  const body = (await res.json()) as {
+    error?: string;
+    playlists?: Array<{
+      playlistTitle?: string;
+      sourceKind?: string;
+      sourceUrl?: string;
+      requestedCount?: number;
+      items?: YtSearchItem[];
+    }>;
+  };
+  if (!res.ok) {
+    throw new Error(body.error || `Gagal membaca file playlist (${res.status}).`);
+  }
+  const list = Array.isArray(body.playlists) ? body.playlists : [];
+  return list
+    .map((pl) => {
+      const items = Array.isArray(pl.items) ? pl.items : [];
+      return {
+        playlistTitle: pl.playlistTitle || file.name,
+        sourceKind: pl.sourceKind || 'text-list',
+        sourceUrl: pl.sourceUrl,
+        requestedCount: pl.requestedCount ?? items.length,
+        tracks: items.filter((i) => Boolean(i.videoId)).map((i, idx) => mapServerItemToTrack(i, idx, base)),
+      };
+    })
+    .filter((pl) => pl.tracks.length > 0);
 }
 
 export interface DownloadTrackResult {

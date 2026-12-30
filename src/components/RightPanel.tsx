@@ -76,6 +76,7 @@ interface RightPanelProps {
   onSyncPcLibrary: () => void;
   onOpenPcFolder: () => void;
   onImportPlaylist: (payload: { url?: string; text?: string }) => void;
+  onImportPlaylistFile: (file: File) => void;
   onDeletePlaylist: (id: string) => void;
   onSavePlaylistAsMixtape: (playlist: ImportedPlaylist) => void;
   onChangeTrackSkin: (trackId: string, skin: CassetteSkinId) => void;
@@ -110,7 +111,29 @@ interface RightPanelProps {
   onImportJsonBackup: (file: File) => Promise<void>;
 }
 
+type ImportSourceMode =
+  | 'youtube'
+  | 'spotify'
+  | 'apple'
+  | 'deezer'
+  | 'tidal'
+  | 'amazon'
+  | 'metrolist'
+  | 'file';
+
 const QUICK_MOODS = ['Payung Teduh', 'Khruangbin', 'City Pop', 'Hindia', 'NIKI'];
+
+function getPlaylistBadgeLabel(sourceKind: string): string {
+  if (sourceKind === 'metrolist-backup') return 'METROLIST';
+  if (sourceKind.startsWith('spotify')) return 'SPOTIFY';
+  if (sourceKind.startsWith('apple')) return 'APPLE MUSIC';
+  if (sourceKind.startsWith('deezer')) return 'DEEZER';
+  if (sourceKind.startsWith('tidal')) return 'TIDAL';
+  if (sourceKind.startsWith('amazon')) return 'AMAZON';
+  if (sourceKind === 'youtube-playlist') return 'YOUTUBE';
+  if (sourceKind.startsWith('file-')) return sourceKind.replace('file-', '').toUpperCase();
+  return 'LIST';
+}
 
 function normalizeSongKey(artist: string, title: string): string {
   return `${artist}::${title}`.toLowerCase().replace(/[^a-z0-9]+/g, '');
@@ -163,6 +186,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onSyncPcLibrary,
   onOpenPcFolder,
   onImportPlaylist,
+  onImportPlaylistFile,
   onDeletePlaylist,
   onSavePlaylistAsMixtape,
   onChangeTrackSkin,
@@ -199,10 +223,14 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const { locale, setLocale, t } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const customSkinInputRef = useRef<HTMLInputElement | null>(null);
+  const metrolistInputRef = useRef<HTMLInputElement | null>(null);
+  const playlistFileInputRef = useRef<HTMLInputElement | null>(null);
   const [searchInput, setSearchInput] = useState(searchState.query);
+  const [importSource, setImportSource] = useState<ImportSourceMode>('metrolist');
   const [playlistUrlInput, setPlaylistUrlInput] = useState('');
   const [bulkTextInput, setBulkTextInput] = useState('');
-  const [showBulkText, setShowBulkText] = useState(false);
+  const [dropActive, setDropActive] = useState(false);
+  const [expandedPlaylists, setExpandedPlaylists] = useState<Record<string, boolean>>({});
   const [downloadFormat, setDownloadFormat] = useState<'mp3' | 'm4a'>('mp3');
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [capabilities, setCapabilities] = useState<SystemCapabilities | null>(null);
@@ -211,6 +239,17 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
 
   const visibleRackTracks = rackSection === 'saved' ? savedTracks : pcFolderTracks;
+
+  const detectUrlMode = (val: string): ImportSourceMode | null => {
+    const low = val.toLowerCase();
+    if (low.includes('spotify.com') || low.includes('spotify.link')) return 'spotify';
+    if (low.includes('music.apple.com')) return 'apple';
+    if (low.includes('deezer.com') || low.includes('deezer.page.link')) return 'deezer';
+    if (low.includes('tidal.com')) return 'tidal';
+    if (low.includes('music.amazon.')) return 'amazon';
+    if (low.includes('youtube.com') || low.includes('youtu.be')) return 'youtube';
+    return null;
+  };
 
   const handlePasteClipboardUrl = async () => {
     setClipboardNotice(null);
@@ -221,6 +260,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         return;
       }
       setPlaylistUrlInput(clip);
+      const matchedMode = detectUrlMode(clip);
+      if (matchedMode) setImportSource(matchedMode);
     } catch {
       setClipboardNotice(t.playlistPanel.clipboardError);
     }
@@ -480,213 +521,404 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           </div>
         )}
 
-        {/* PANEL 1B: DEDICATED SPOTIFY & YOUTUBE PLAYLIST LINK STUDIO + PLAY ALL */}
-        {activeTab === 'playlist' && (
-          <div className="panel-body">
-            <div className="playlist-import-box">
-              <div className="section-heading">
-                <h2>{t.playlistPanel.pasteSectionTitle}</h2>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {!showBulkText && (
+        {/* PANEL 1B: MULTI-SOURCE PLAYLIST HUB (METROLIST, STREAMING LINKS & FILES) */}
+        {activeTab === 'playlist' && (() => {
+          const sourceOptions: Array<{
+            id: ImportSourceMode;
+            badge: string;
+            label: string;
+            sub: string;
+            placeholder?: string;
+          }> = [
+            {
+              id: 'metrolist',
+              badge: 'ZIP/DB',
+              label: 'Metrolist Backup',
+              sub: locale === 'id' ? 'Impor .zip / song.db' : 'Import .zip / song.db',
+            },
+            {
+              id: 'youtube',
+              badge: 'YT',
+              label: 'YouTube Music',
+              sub: locale === 'id' ? 'Link playlist publik' : 'Public playlist link',
+              placeholder: 'https://music.youtube.com/playlist?list=...',
+            },
+            {
+              id: 'spotify',
+              badge: 'SP',
+              label: 'Spotify',
+              sub: locale === 'id' ? 'Tempel tautan Spotify' : 'Paste Spotify link',
+              placeholder: 'https://open.spotify.com/playlist/...',
+            },
+            {
+              id: 'apple',
+              badge: 'AP',
+              label: 'Apple Music',
+              sub: locale === 'id' ? 'Tempel tautan Apple' : 'Paste Apple Music link',
+              placeholder: 'https://music.apple.com/.../playlist/...',
+            },
+            {
+              id: 'deezer',
+              badge: 'DZ',
+              label: 'Deezer',
+              sub: locale === 'id' ? 'Tempel tautan Deezer' : 'Paste Deezer link',
+              placeholder: 'https://www.deezer.com/playlist/...',
+            },
+            {
+              id: 'tidal',
+              badge: 'TD',
+              label: 'Tidal',
+              sub: locale === 'id' ? 'Tempel tautan Tidal' : 'Paste Tidal link',
+              placeholder: 'https://tidal.com/browse/playlist/...',
+            },
+            {
+              id: 'amazon',
+              badge: 'AZ',
+              label: 'Amazon Music',
+              sub: locale === 'id' ? 'Link / fallback CSV' : 'Link / CSV fallback',
+              placeholder: 'https://music.amazon.com/playlists/...',
+            },
+            {
+              id: 'file',
+              badge: 'FILE',
+              label: locale === 'id' ? 'File atau teks' : 'File or text',
+              sub: 'CSV, TSV, M3U, M3U8, JSON',
+            },
+          ];
+          const activeMeta = sourceOptions.find((s) => s.id === importSource) ?? sourceOptions[0];
+          const isLinkSource = importSource !== 'metrolist' && importSource !== 'file';
+
+          return (
+            <div className="panel-body">
+              <input
+                ref={metrolistInputRef}
+                type="file"
+                accept=".zip,.db,application/zip,application/x-sqlite3"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) onImportPlaylistFile(file);
+                }}
+              />
+              <input
+                ref={playlistFileInputRef}
+                type="file"
+                accept=".csv,.tsv,.m3u,.m3u8,.json,.txt,.zip,.db"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) onImportPlaylistFile(file);
+                }}
+              />
+
+              <div className="playlist-import-box">
+                <div className="section-heading">
+                  <h2>{t.playlistPanel.pasteSectionTitle}</h2>
+                  {isLinkSource && (
                     <button
                       type="button"
                       className="btn"
-                      style={{ minHeight: 28, padding: '0 9px', fontSize: '0.74rem' }}
+                      style={{ minHeight: 28, padding: '0 10px', fontSize: '0.74rem' }}
                       onClick={() => void handlePasteClipboardUrl()}
                     >
                       {t.playlistPanel.pasteFromClipboard}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    style={{ minHeight: 28, padding: '0 8px', fontSize: '0.74rem' }}
-                    onClick={() => setShowBulkText((v) => !v)}
-                  >
-                    {showBulkText ? t.searchPanel.modeLink : t.searchPanel.modeBulk}
-                  </button>
                 </div>
+
+                <div
+                  className="playlist-source-grid"
+                  role="radiogroup"
+                  aria-label={t.playlistPanel.sourcePickerLabel}
+                >
+                  {sourceOptions.map((opt) => {
+                    const selected = opt.id === importSource;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        className={`playlist-source-card ${selected ? 'is-selected' : ''}`}
+                        onClick={() => {
+                          setImportSource(opt.id);
+                          setClipboardNotice(null);
+                        }}
+                      >
+                        <span className="playlist-source-top">
+                          <span className="playlist-source-code mono">{opt.badge}</span>
+                          <span className="playlist-source-name">{opt.label}</span>
+                        </span>
+                        <span className="playlist-source-sub">{opt.sub}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {importSource === 'metrolist' && (
+                  <div
+                    className={`playlist-dropzone ${dropActive ? 'is-drop' : ''}`}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDropActive(true);
+                    }}
+                    onDragLeave={() => setDropActive(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDropActive(false);
+                      const file = e.dataTransfer.files?.[0];
+                      if (file) onImportPlaylistFile(file);
+                    }}
+                  >
+                    <p className="panel-muted" style={{ margin: 0 }}>
+                      {t.playlistPanel.metrolistHint}
+                    </p>
+                    <button
+                      type="button"
+                      className="btn btn-accent"
+                      disabled={playlistImporting}
+                      onClick={() => metrolistInputRef.current?.click()}
+                    >
+                      {playlistImporting ? t.searchPanel.importingBtn : t.playlistPanel.metrolistChooseBtn}
+                    </button>
+                  </div>
+                )}
+
+                {importSource === 'file' && (
+                  <div
+                    className={`playlist-dropzone ${dropActive ? 'is-drop' : ''}`}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDropActive(true);
+                    }}
+                    onDragLeave={() => setDropActive(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDropActive(false);
+                      const file = e.dataTransfer.files?.[0];
+                      if (file) onImportPlaylistFile(file);
+                    }}
+                  >
+                    <div className="section-heading" style={{ gap: 8 }}>
+                      <p className="panel-muted" style={{ margin: 0, flex: 1 }}>
+                        {t.playlistPanel.fileHint}
+                      </p>
+                      <button
+                        type="button"
+                        className="btn btn-accent"
+                        disabled={playlistImporting}
+                        onClick={() => playlistFileInputRef.current?.click()}
+                      >
+                        {playlistImporting ? t.searchPanel.importingBtn : t.playlistPanel.fileChooseBtn}
+                      </button>
+                    </div>
+                    <textarea
+                      className="text-area"
+                      rows={3}
+                      value={bulkTextInput}
+                      onChange={(e) => setBulkTextInput(e.target.value)}
+                      placeholder={t.searchPanel.bulkPlaceholder}
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={playlistImporting || !bulkTextInput.trim()}
+                      onClick={() => onImportPlaylist({ text: bulkTextInput })}
+                    >
+                      {playlistImporting ? t.searchPanel.bulkMatchingBtn : t.searchPanel.bulkBtn}
+                    </button>
+                  </div>
+                )}
+
+                {isLinkSource && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <form
+                      className="search-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (playlistUrlInput.trim()) {
+                          onImportPlaylist({ url: playlistUrlInput.trim() });
+                        }
+                      }}
+                    >
+                      <input
+                        id="playlist-url-input"
+                        type="url"
+                        className="text-input"
+                        placeholder={activeMeta.placeholder || t.searchPanel.playlistPlaceholder}
+                        value={playlistUrlInput}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setPlaylistUrlInput(v);
+                          const matchedMode = detectUrlMode(v);
+                          if (matchedMode) setImportSource(matchedMode);
+                        }}
+                        aria-label={`${activeMeta.label} ${t.searchPanel.playlistAria}`}
+                      />
+                      <button
+                        type="submit"
+                        className="btn btn-accent"
+                        disabled={playlistImporting || !playlistUrlInput.trim()}
+                      >
+                        {playlistImporting ? t.searchPanel.importingBtn : t.searchPanel.importBtn}
+                      </button>
+                    </form>
+                    {importSource === 'amazon' && (
+                      <p className="panel-muted" style={{ margin: 0 }}>
+                        {t.playlistPanel.amazonHint}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {clipboardNotice && <p className="panel-muted">{clipboardNotice}</p>}
+                {playlistStatusMsg && (
+                  <div className="empty-box" role="status" style={{ padding: '9px 12px', marginTop: 2 }}>
+                    {playlistStatusMsg}
+                  </div>
+                )}
               </div>
 
-              {!showBulkText ? (
-                <form
-                  className="search-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (playlistUrlInput.trim()) {
-                      onImportPlaylist({ url: playlistUrlInput.trim() });
-                    }
-                  }}
-                >
-                  <input
-                    id="playlist-url-input"
-                    type="url"
-                    className="text-input"
-                    placeholder={t.searchPanel.playlistPlaceholder}
-                    value={playlistUrlInput}
-                    onChange={(e) => setPlaylistUrlInput(e.target.value)}
-                    aria-label={t.searchPanel.playlistAria}
-                  />
-                  <button
-                    type="submit"
-                    className="btn btn-accent"
-                    disabled={playlistImporting || !playlistUrlInput.trim()}
-                  >
-                    {playlistImporting ? t.searchPanel.importingBtn : t.searchPanel.importBtn}
-                  </button>
-                </form>
+              <div className="section-heading">
+                <h2>
+                  {t.playlistPanel.savedListHeading} ({importedPlaylists.length})
+                </h2>
+              </div>
+
+              {importedPlaylists.length === 0 ? (
+                <div className="empty-box">{t.playlistPanel.emptyPlaylists}</div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <textarea
-                    className="text-area"
-                    rows={4}
-                    value={bulkTextInput}
-                    onChange={(e) => setBulkTextInput(e.target.value)}
-                    placeholder={t.searchPanel.bulkPlaceholder}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-accent"
-                    disabled={playlistImporting || !bulkTextInput.trim()}
-                    onClick={() => onImportPlaylist({ text: bulkTextInput })}
-                  >
-                    {playlistImporting ? t.searchPanel.bulkMatchingBtn : t.searchPanel.bulkBtn}
-                  </button>
-                </div>
-              )}
-
-              {clipboardNotice && <p className="panel-muted">{clipboardNotice}</p>}
-              {playlistStatusMsg && (
-                <div className="empty-box" role="status" style={{ padding: '9px 12px', marginTop: 4 }}>
-                  {playlistStatusMsg}
-                </div>
-              )}
-            </div>
-
-            <div className="section-heading">
-              <h2>
-                {t.playlistPanel.savedListHeading} ({importedPlaylists.length})
-              </h2>
-            </div>
-
-            {importedPlaylists.length === 0 ? (
-              <div className="empty-box">{t.playlistPanel.emptyPlaylists}</div>
-            ) : (
-              <div className="playlist-saved-list">
-                {importedPlaylists.map((pl) => {
-                  const sourceBadge = pl.sourceKind.startsWith('spotify')
-                    ? 'SPOTIFY'
-                    : pl.sourceKind === 'youtube-playlist'
-                      ? 'YOUTUBE'
-                      : 'LIST';
-                  const isCopied = copiedPlaylistId === pl.id;
-                  return (
-                    <article key={pl.id} className="playlist-card">
-                      <div className="playlist-card-head">
-                        <div className="playlist-card-meta">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                            <span className="official-badge" style={{ marginLeft: 0 }}>
-                              {sourceBadge}
-                            </span>
-                            <span className="mono" style={{ fontSize: '0.74rem', color: 'var(--ink-muted)' }}>
-                              {pl.tracks.length} {t.playlistPanel.tracksCountLabel}
-                            </span>
+                <div className="playlist-saved-list">
+                  {importedPlaylists.map((pl) => {
+                    const sourceBadge = getPlaylistBadgeLabel(pl.sourceKind);
+                    const isCopied = copiedPlaylistId === pl.id;
+                    const isExpanded = Boolean(expandedPlaylists[pl.id]);
+                    const visibleItems = isExpanded ? pl.tracks : pl.tracks.slice(0, 8);
+                    return (
+                      <article key={pl.id} className="playlist-card">
+                        <div className="playlist-card-head">
+                          <div className="playlist-card-meta">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <span className="official-badge" style={{ marginLeft: 0 }}>
+                                {sourceBadge}
+                              </span>
+                              <span className="mono" style={{ fontSize: '0.74rem', color: 'var(--ink-muted)' }}>
+                                {pl.tracks.length} {t.playlistPanel.tracksCountLabel}
+                              </span>
+                            </div>
+                            <h3 className="playlist-card-title">{pl.title}</h3>
+                            {pl.sourceUrl && (
+                              <span
+                                className="mono"
+                                style={{
+                                  fontSize: '0.7rem',
+                                  color: 'var(--ink-muted)',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                                title={pl.sourceUrl}
+                              >
+                                {pl.sourceUrl}
+                              </span>
+                            )}
                           </div>
-                          <h3 className="playlist-card-title">{pl.title}</h3>
-                          {pl.sourceUrl && (
-                            <span
-                              className="mono"
-                              style={{
-                                fontSize: '0.7rem',
-                                color: 'var(--ink-muted)',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                              }}
-                              title={pl.sourceUrl}
-                            >
-                              {pl.sourceUrl}
-                            </span>
-                          )}
-                        </div>
 
-                        <div className="playlist-card-actions">
-                          <button
-                            type="button"
-                            className="btn btn-accent"
-                            style={{ minHeight: 34, padding: '0 12px', fontSize: '0.78rem' }}
-                            disabled={pl.tracks.length === 0}
-                            onClick={() => onPlayQueueAll(pl.title, pl.tracks, 0)}
-                          >
-                            {t.playlistPanel.playAllBtn}
-                          </button>
-                          {pl.sourceUrl && (
+                          <div className="playlist-card-actions">
                             <button
                               type="button"
-                              className={`btn ${isCopied ? 'btn-active' : ''}`}
-                              style={{ minHeight: 34, padding: '0 10px', fontSize: '0.75rem' }}
-                              onClick={() => void handleCopyPlaylistUrl(pl)}
+                              className="btn btn-accent"
+                              style={{ minHeight: 34, padding: '0 12px', fontSize: '0.78rem' }}
+                              disabled={pl.tracks.length === 0}
+                              onClick={() => onPlayQueueAll(pl.title, pl.tracks, 0)}
                             >
-                              {isCopied ? t.playlistPanel.copiedBadge : t.playlistPanel.copyLinkBtn}
+                              {t.playlistPanel.playAllBtn}
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            className="btn"
-                            style={{ minHeight: 34, padding: '0 10px', fontSize: '0.75rem' }}
-                            onClick={() => onSavePlaylistAsMixtape(pl)}
-                          >
-                            {t.playlistPanel.saveToMixtapeBtn}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-icon"
-                            aria-label={`${t.common.delete} ${pl.title}`}
-                            onClick={() => onDeletePlaylist(pl.id)}
-                          >
-                            <TrashIcon size={15} />
-                          </button>
-                        </div>
-                      </div>
-
-                      {pl.tracks.length > 0 && (
-                        <ul className="track-list" aria-label={pl.title}>
-                          {pl.tracks.slice(0, 12).map((item, idx) => (
-                            <li
-                              key={`${pl.id}-${item.id}`}
-                              className={`track-row ${currentTrack?.id === item.id ? 'active' : ''}`}
-                            >
+                            {pl.sourceUrl && (
                               <button
                                 type="button"
-                                className="track-row-select"
-                                onClick={() => onPlayQueueAll(pl.title, pl.tracks, idx)}
+                                className={`btn ${isCopied ? 'btn-active' : ''}`}
+                                style={{ minHeight: 34, padding: '0 10px', fontSize: '0.75rem' }}
+                                onClick={() => void handleCopyPlaylistUrl(pl)}
                               >
-                                <span className="swatch" style={{ background: item.palette.mid }}>
-                                  {item.coverUrl ? (
-                                    <img src={item.coverUrl} alt="" width={36} height={36} />
-                                  ) : (
-                                    String(idx + 1)
-                                  )}
-                                </span>
-                                <span style={{ minWidth: 0 }}>
-                                  <div className="track-row-title">{item.title}</div>
-                                  <div className="track-row-sub">
-                                    {item.artist} · {item.album}
-                                  </div>
-                                </span>
+                                {isCopied ? t.playlistPanel.copiedBadge : t.playlistPanel.copyLinkBtn}
                               </button>
-                              <span className="track-row-meta mono">{formatTime(item.durationSec)}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
+                            )}
+                            <button
+                              type="button"
+                              className="btn"
+                              style={{ minHeight: 34, padding: '0 10px', fontSize: '0.75rem' }}
+                              onClick={() => onSavePlaylistAsMixtape(pl)}
+                            >
+                              {t.playlistPanel.saveToMixtapeBtn}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-icon"
+                              aria-label={`${t.common.delete} ${pl.title}`}
+                              onClick={() => onDeletePlaylist(pl.id)}
+                            >
+                              <TrashIcon size={15} />
+                            </button>
+                          </div>
+                        </div>
+
+                        {pl.tracks.length > 0 && (
+                          <>
+                            <ul className="track-list" aria-label={pl.title}>
+                              {visibleItems.map((item, idx) => (
+                                <li
+                                  key={`${pl.id}-${item.id}-${idx}`}
+                                  className={`track-row ${currentTrack?.id === item.id ? 'active' : ''}`}
+                                >
+                                  <button
+                                    type="button"
+                                    className="track-row-select"
+                                    onClick={() => onPlayQueueAll(pl.title, pl.tracks, idx)}
+                                  >
+                                    <span className="swatch" style={{ background: item.palette.mid }}>
+                                      {item.coverUrl ? (
+                                        <img src={item.coverUrl} alt="" width={36} height={36} />
+                                      ) : (
+                                        String(idx + 1)
+                                      )}
+                                    </span>
+                                    <span style={{ minWidth: 0 }}>
+                                      <div className="track-row-title">{item.title}</div>
+                                      <div className="track-row-sub">
+                                        {item.artist} · {item.album}
+                                      </div>
+                                    </span>
+                                  </button>
+                                  <span className="track-row-meta mono">{formatTime(item.durationSec)}</span>
+                                </li>
+                              ))}
+                            </ul>
+                            {pl.tracks.length > 8 && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost playlist-expand-btn"
+                                onClick={() =>
+                                  setExpandedPlaylists((prev) => ({ ...prev, [pl.id]: !isExpanded }))
+                                }
+                              >
+                                {isExpanded
+                                  ? `${t.playlistPanel.showLessTracks} (${pl.tracks.length})`
+                                  : `${t.playlistPanel.showAllTracks} (${pl.tracks.length})`}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* PANEL 2: SEPARATED SAVED RACK VS PC DOWNLOADS (NO DUPLICATES) */}
         {activeTab === 'rack' && (
@@ -1337,7 +1569,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   <span>
                     {t.settingsPanel.currentVersionLabel}{' '}
                     <strong className="mono">
-                      v{updateInfo?.currentVersion || capabilities?.version || '0.4.0'}
+                      v{updateInfo?.currentVersion || capabilities?.version || '0.5.0'}
                     </strong>
                   </span>
                   {updateInfo && (

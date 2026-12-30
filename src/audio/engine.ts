@@ -5,6 +5,7 @@ import { EQ_FREQUENCIES } from './tapeTracks';
 export interface EngineCallbacks {
   onTimeUpdate: (currentSec: number, durationSec: number) => void;
   onPlayStateChange?: (playing: boolean) => void;
+  onBufferingChange?: (buffering: boolean) => void;
   onEnded: () => void;
   onError: (message: string) => void;
   onEmbedBlocked?: (track: Track) => void;
@@ -140,6 +141,7 @@ export class AlunAudioEngine {
   private ytFallbackAttempted = false;
   private desiredAutoplay = false;
   private disposed = false;
+  private loadGen = 0;
 
   private activeTrack: Track | null = null;
   private isPlayingState = false;
@@ -166,10 +168,29 @@ export class AlunAudioEngine {
     this.audioEl.crossOrigin = 'anonymous';
     this.audioEl.preload = 'metadata';
 
+    this.audioEl.addEventListener('waiting', () => {
+      if (this.activeTrack && this.playbackMode === 'audio-element') {
+        this.callbacks.onBufferingChange?.(true);
+      }
+    });
+
+    this.audioEl.addEventListener('canplay', () => {
+      if (this.activeTrack && this.playbackMode === 'audio-element') {
+        this.callbacks.onBufferingChange?.(false);
+      }
+    });
+
     this.audioEl.addEventListener('playing', () => {
       if (this.activeTrack && this.playbackMode === 'audio-element') {
         this.isPlayingState = true;
+        this.callbacks.onBufferingChange?.(false);
         this.callbacks.onPlayStateChange?.(true);
+      }
+    });
+
+    this.audioEl.addEventListener('pause', () => {
+      if (this.playbackMode === 'audio-element') {
+        this.callbacks.onBufferingChange?.(false);
       }
     });
 
@@ -186,12 +207,14 @@ export class AlunAudioEngine {
     this.audioEl.addEventListener('ended', () => {
       if (this.activeTrack && this.playbackMode === 'audio-element') {
         this.isPlayingState = false;
+        this.callbacks.onBufferingChange?.(false);
         this.callbacks.onEnded();
       }
     });
 
     this.audioEl.addEventListener('error', () => {
-      if (!this.activeTrack || this.playbackMode !== 'audio-element') return;
+      this.callbacks.onBufferingChange?.(false);
+      if (!this.activeTrack || this.playbackMode !== 'audio-element' || !this.audioEl.getAttribute('src')) return;
       if (this.activeTrack.source === 'youtube' && !this.ytFallbackAttempted) {
         void this.fallbackToYtIframe(this.activeTrack, this.desiredAutoplay);
         return;
@@ -369,11 +392,12 @@ export class AlunAudioEngine {
       // Keep the player visible-in-layer (non-occluded, above app-shell) with subtle
       // 0.01 opacity so Chromium and Android WebView never mute or suspend iframe audio.
       host.style.position = 'fixed';
-      host.style.width = '96px';
-      host.style.height = '54px';
-      host.style.right = '2px';
-      host.style.bottom = '2px';
-      host.style.opacity = '0.01';
+      host.style.width = '2px';
+      host.style.height = '2px';
+      host.style.right = '0px';
+      host.style.bottom = '0px';
+      host.style.opacity = '0.005';
+      host.style.overflow = 'hidden';
       host.style.pointerEvents = 'none';
       host.style.zIndex = '10';
       host.setAttribute('aria-hidden', 'true');
@@ -780,8 +804,16 @@ export class AlunAudioEngine {
   }
 
   async loadTrack(track: Track | null, resolvedUrl?: string, autoplay = true) {
+    const gen = ++this.loadGen;
     this.stopYtPoller();
     this.audioEl.pause();
+    // Abort any in-flight HTTP stream download immediately so stale tracks stop consuming bandwidth
+    if (this.audioEl.getAttribute('src')) {
+      this.audioEl.removeAttribute('src');
+      this.audioEl.load();
+    }
+    this.callbacks.onBufferingChange?.(false);
+
     if (this.ytPlayer && this.ytReady && track?.source !== 'youtube') {
       try {
         this.ytPlayer.pauseVideo();
@@ -832,14 +864,19 @@ export class AlunAudioEngine {
       this.playbackMode = 'yt-iframe';
       const videoId = track.youtubeId ?? track.id.replace(/^yt-/, '');
       this.callbacks.onTimeUpdate(0, track.durationSec);
+      this.callbacks.onBufferingChange?.(autoplay);
       try {
         await this.ensureYtPlayer(videoId, autoplay);
-        if (autoplay && !this.disposed) {
+        if (gen !== this.loadGen || this.disposed) return;
+        this.callbacks.onBufferingChange?.(false);
+        if (autoplay) {
           this.isPlayingState = true;
           this.callbacks.onPlayStateChange?.(true);
           this.startYtPoller();
         }
       } catch (err) {
+        if (gen !== this.loadGen || this.disposed) return;
+        this.callbacks.onBufferingChange?.(false);
         this.isPlayingState = false;
         this.callbacks.onPlayStateChange?.(false);
         this.callbacks.onError(
@@ -866,23 +903,26 @@ export class AlunAudioEngine {
     this.callbacks.onTimeUpdate(0, track.durationSec);
 
     if (autoplay) {
-      await this.play();
+      this.callbacks.onBufferingChange?.(true);
+      await this.play(gen);
     } else {
       this.isPlayingState = false;
       this.ensureCrackleRunning(false);
     }
   }
 
-  async play() {
-    if (!this.activeTrack) return;
+  async play(expectedGen = this.loadGen) {
+    if (!this.activeTrack || expectedGen !== this.loadGen) return;
     this.desiredAutoplay = true;
 
     if (this.playbackMode === 'yt-iframe') {
       const videoId = this.activeTrack.youtubeId ?? this.activeTrack.id.replace(/^yt-/, '');
       await this.ensureYtPlayer(videoId, true);
+      if (expectedGen !== this.loadGen || this.disposed) return;
       this.applyYtAudioSettings();
       this.ytPlayer?.playVideo();
       this.isPlayingState = true;
+      this.callbacks.onBufferingChange?.(false);
       this.startYtPoller();
       return;
     }
@@ -891,6 +931,7 @@ export class AlunAudioEngine {
     if (ctx.state === 'suspended') {
       await ctx.resume();
     }
+    if (expectedGen !== this.loadGen || this.disposed) return;
 
     if (this.masterGain && this.effects.crossfadeSec > 0.2) {
       const target = this.muted ? 0 : this.volume;
@@ -904,9 +945,14 @@ export class AlunAudioEngine {
 
     try {
       await this.audioEl.play();
+      if (expectedGen !== this.loadGen || this.disposed) return;
       this.isPlayingState = true;
+      this.callbacks.onBufferingChange?.(false);
       this.ensureCrackleRunning(true);
-    } catch {
+    } catch (err) {
+      if (expectedGen !== this.loadGen || this.disposed) return;
+      if (err instanceof Error && err.name === 'AbortError') return;
+      this.callbacks.onBufferingChange?.(false);
       if (this.activeTrack.source === 'youtube') {
         await this.fallbackToYtIframe(this.activeTrack, true);
         return;

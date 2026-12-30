@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   detectPlaylistSource,
   parseBulkTrackLines,
+  parsePlaylistFileContent,
   rankOfficialCatalogItems,
   sanitizeArtistName,
 } from './catalogRanker.mjs';
@@ -30,16 +31,31 @@ describe('catalogRanker', () => {
     expect(ranked[0].title).toContain('Live');
   });
 
-  it('detects playlist URLs and parses CSV/text bulk lists', () => {
+  it('detects playlist URLs across streaming platforms and parses CSV/TSV/M3U/JSON files', () => {
     expect(detectPlaylistSource('https://www.youtube.com/playlist?list=PL12345').kind).toBe('youtube-playlist');
     expect(detectPlaylistSource('https://music.youtube.com/playlist?list=PLXXpZtbAweV7JdcP').kind).toBe('youtube-playlist');
     expect(detectPlaylistSource('https://music.youtube.com/browse/VLPL12345').kind).toBe('youtube-playlist');
     expect(detectPlaylistSource('https://open.spotify.com/intl-id/playlist/37i9dQZF1DXcBWIGoYBM5M').kind).toBe('spotify-playlist');
+    expect(detectPlaylistSource('https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb').kind).toBe('apple-playlist');
+    expect(detectPlaylistSource('https://www.deezer.com/en/playlist/908622995').kind).toBe('deezer-playlist');
+    expect(detectPlaylistSource('https://tidal.com/browse/playlist/36ea71a8-445e-41a4-82ab-6628c581535d').kind).toBe('tidal-playlist');
+    expect(detectPlaylistSource('https://music.amazon.com/playlists/B07V43V1N5').kind).toBe('amazon-playlist');
 
     const parsed = parseBulkTrackLines(
       'Track Name,Artist Name(s),Album\n"August 10","Khruangbin","Con Todo El Mundo"\n1. Hindia - Evaluasi'
     );
     expect(parsed).toEqual(['Khruangbin - August 10', 'Hindia - Evaluasi']);
     expect(sanitizeArtistName('Hindia - Topic')).toBe('Hindia');
+
+    const m3u = parsePlaylistFileContent('NightDrive.m3u8', '#EXTM3U\n#PLAYLIST:Malam Tenang\n#EXTINF:240,Payung Teduh - Akad\nAkad.mp3\n#EXTINF:210,NIKI - Lowkey\nLowkey.mp3');
+    expect(m3u[0].title).toBe('Malam Tenang');
+    expect(m3u[0].queries).toEqual(['Payung Teduh - Akad', 'NIKI - Lowkey']);
+
+    const tsv = parsePlaylistFileContent('mix.tsv', 'Title\tArtist\nJakarta Hari Ini\tFor Revenge');
+    expect(tsv[0].queries).toEqual(['For Revenge - Jakarta Hari Ini']);
+
+    const json = parsePlaylistFileContent('export.json', JSON.stringify({ playlists: [{ name: 'Indie', items: [{ track: { trackName: 'Evaluasi', artistName: 'Hindia' } }] }] }));
+    expect(json[0].title).toBe('Indie');
+    expect(json[0].queries).toEqual(['Hindia - Evaluasi']);
   });
 });

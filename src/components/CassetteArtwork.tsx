@@ -340,8 +340,11 @@ export const CassetteSpineRow: React.FC<CassetteSpineProps> = ({
         background: skin.spineBg,
         color: skin.spineInk,
         borderColor: active ? 'var(--accent)' : skin.shellEdge,
+        ['--pat-a' as string]: skin.stripeA,
+        ['--pat-b' as string]: skin.stripeB,
       }}
     >
+      <span className="cassette-spine-stripe" aria-hidden="true" />
       {track.coverUrl ? (
         <img
           src={track.coverUrl}
@@ -353,10 +356,6 @@ export const CassetteSpineRow: React.FC<CassetteSpineProps> = ({
       ) : (
         <div
           className={`spine-pattern pattern-${skin.spinePattern}`}
-          style={{
-            ['--pat-a' as string]: skin.stripeA,
-            ['--pat-b' as string]: skin.stripeB,
-          }}
           aria-hidden="true"
         />
       )}

@@ -18,6 +18,7 @@ import {
   VolumeIcon,
 } from './components/Icons';
 import { RightPanel } from './components/RightPanel';
+import { StageLyricsDeck } from './components/StageLyricsDeck';
 import { ThreeCassetteInspectorModal } from './components/ThreeCassetteInspectorModal';
 import { ThreeWalkmanStage } from './components/ThreeWalkmanStage';
 import { VisualizerDeck } from './components/VisualizerDeck';
@@ -44,6 +45,7 @@ import {
   fetchSyncedLyrics,
   findFallbackCandidates,
   importPlaylistCatalog,
+  importPlaylistFile,
   openPcDownloadFolder,
   prewarmTrackStream,
   searchCatalogTracks,
@@ -255,6 +257,7 @@ export function App() {
   }, [wrappedSummary.topArtists, library]);
 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [isBuffering, setIsBuffering] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
 
@@ -290,6 +293,7 @@ export function App() {
   const searchAbortRef = useRef<AbortController | null>(null);
   const lyricsAbortRef = useRef<AbortController | null>(null);
   const autoFetchedIdsRef = useRef<Set<string>>(new Set());
+  const loadSeqRef = useRef(0);
 
   libraryRef.current = playbackList;
   currentTrackRef.current = currentTrack;
@@ -423,11 +427,13 @@ export function App() {
 
   const loadAndPlayTrack = useCallback(
     async (track: Track | null, autoplay = true, emitSync = true, seekToSec = 0) => {
+      const seq = ++loadSeqRef.current;
       setErrorBanner(null);
       setLyricsStatusMessage(null);
       setCurrentTrackId(track?.id ?? null);
       setDurationSec(track?.durationSec ?? 0);
       setCurrentTimeSec(seekToSec);
+      setIsBuffering(Boolean(track && autoplay && track.source === 'youtube'));
 
       if (track) {
         setDoorEjecting(true);
@@ -435,6 +441,7 @@ export function App() {
       }
 
       if (!track) {
+        setIsBuffering(false);
         await engineRef.current?.loadTrack(null, undefined, false);
         setIsPlaying(false);
         return;
@@ -454,21 +461,27 @@ export function App() {
         } else if (track.localFileKey) {
           try {
             const blob = await getAudioBlob(track.localFileKey);
+            if (seq !== loadSeqRef.current) return;
             if (!blob) {
               setErrorBanner('File audio lokal tidak ditemukan di penyimpanan browser.');
+              setIsBuffering(false);
               setIsPlaying(false);
               return;
             }
             resolvedUrl = URL.createObjectURL(blob);
           } catch {
+            if (seq !== loadSeqRef.current) return;
             setErrorBanner('Gagal membaca file audio lokal dari IndexedDB.');
+            setIsBuffering(false);
             setIsPlaying(false);
             return;
           }
         }
       }
 
+      if (seq !== loadSeqRef.current) return;
       await engine.loadTrack(track, resolvedUrl, autoplay);
+      if (seq !== loadSeqRef.current) return;
       if (seekToSec > 0) {
         engine.seek(seekToSec);
       }
@@ -520,10 +533,14 @@ export function App() {
     const engine = new AlunAudioEngine({
       onTimeUpdate: (sec, dur) => {
         setCurrentTimeSec(sec);
-        if (dur > 0) setDurationSec(dur);
+        if (dur > 0 && Number.isFinite(dur)) setDurationSec(dur);
       },
       onPlayStateChange: (playing) => {
         setIsPlaying(playing);
+        if (playing) setIsBuffering(false);
+      },
+      onBufferingChange: (buffering) => {
+        setIsBuffering(buffering);
       },
       onEnded: () => {
         if (repeatRef.current === 'one') {
@@ -1012,13 +1029,7 @@ export function App() {
         return;
       }
 
-      const sourceKind: ImportedPlaylist['sourceKind'] =
-        res.sourceKind === 'spotify-playlist' ||
-        res.sourceKind === 'spotify-album' ||
-        res.sourceKind === 'spotify-track' ||
-        res.sourceKind === 'youtube-playlist'
-          ? res.sourceKind
-          : 'text-list';
+      const sourceKind: ImportedPlaylist['sourceKind'] = res.sourceKind || 'text-list';
 
       const newPlaylist: ImportedPlaylist = {
         id: `pl-${Date.now()}`,
@@ -1043,6 +1054,45 @@ export function App() {
       );
     } catch (err) {
       setPlaylistStatusMsg(err instanceof Error ? err.message : 'Playlist import failed.');
+    } finally {
+      setPlaylistImporting(false);
+    }
+  };
+
+  const handleImportPlaylistFile = async (file: File) => {
+    setPlaylistImporting(true);
+    setPlaylistStatusMsg(t.common.loading);
+    try {
+      const imported = await importPlaylistFile(file);
+      if (imported.length === 0) {
+        setPlaylistStatusMsg(t.searchPanel.emptyMsg);
+        return;
+      }
+
+      const now = Date.now();
+      const created: ImportedPlaylist[] = imported.map((res, idx) => ({
+        id: `pl-${now}-${idx}`,
+        title: res.playlistTitle,
+        sourceKind: res.sourceKind || 'text-list',
+        sourceUrl: res.sourceUrl,
+        tracks: res.tracks,
+        createdAt: now - idx,
+      }));
+
+      setImportedPlaylists((prev) => {
+        const titleSet = new Set(created.map((c) => c.title.toLowerCase()));
+        const kept = prev.filter((p) => !titleSet.has(p.title.toLowerCase()));
+        return [...created, ...kept];
+      });
+
+      const totalSongs = created.reduce((acc, p) => acc + p.tracks.length, 0);
+      setPlaylistStatusMsg(
+        locale === 'id'
+          ? `Berhasil mengimpor ${created.length} playlist (${totalSongs} lagu) dari "${file.name}".`
+          : `Imported ${created.length} playlist(s) (${totalSongs} tracks) from "${file.name}".`
+      );
+    } catch (err) {
+      setPlaylistStatusMsg(err instanceof Error ? err.message : 'Playlist file import failed.');
     } finally {
       setPlaylistImporting(false);
     }
@@ -1267,11 +1317,6 @@ export function App() {
     activeLyricIdx >= 0
       ? currentTrack?.lyrics[activeLyricIdx]?.text
       : currentTrack?.lyrics[0]?.text;
-  const prevLyric = activeLyricIdx > 0 ? currentTrack?.lyrics[activeLyricIdx - 1]?.text : '';
-  const nextLyric =
-    activeLyricIdx >= 0 && currentTrack?.lyrics[activeLyricIdx + 1]
-      ? currentTrack.lyrics[activeLyricIdx + 1].text
-      : '';
   const progressRatio = durationSec > 0 ? currentTimeSec / durationSec : 0.2;
 
   return (
@@ -1445,7 +1490,11 @@ export function App() {
                 <span className="mono source-pill">
                   {currentTrack
                     ? `${currentTrack.sideLabel ?? 'SIDE A'} · ${
-                        isPlaying ? t.stage.playing : t.stage.paused
+                        isBuffering
+                          ? t.stage.buffering
+                          : isPlaying
+                            ? t.stage.playing
+                            : t.stage.paused
                       }`
                     : t.stage.emptyRackBadge}
                 </span>
@@ -1657,16 +1706,19 @@ export function App() {
             </div>
 
             {stageLyricsOpen && currentTrack ? (
-              <div className="stage-lyrics-card" role="region" aria-label={t.stage.lyricsLabel}>
-                <p className="stage-lyric-dim">{prevLyric || '...'}</p>
-                <p className="stage-lyric-now">
-                  {currentLyric ||
-                    (lyricsLoading
-                      ? t.stage.lyricsFetching
-                      : lyricsStatusMessage || t.stage.lyricsUnavailable)}
-                </p>
-                <p className="stage-lyric-dim">{nextLyric || '...'}</p>
-              </div>
+              <StageLyricsDeck
+                track={currentTrack}
+                isPlaying={isPlaying}
+                currentTimeSec={currentTimeSec}
+                durationSec={durationSec}
+                activeLyricIdx={activeLyricIdx}
+                lyricsLoading={lyricsLoading}
+                lyricsStatusMessage={lyricsStatusMessage}
+                engineRef={engineRef}
+                onSeek={handleSeek}
+                onFetchLyrics={() => void handleFetchLyrics()}
+                onOpenLyricsPanel={() => openDrawerTab('lyrics')}
+              />
             ) : walkmanView === '3d' ? (
               <ThreeWalkmanStage
                 track={currentTrack}
@@ -1723,39 +1775,70 @@ export function App() {
             </div>
           </section>
 
-          {/* FAR RIGHT EDGE: COLORFUL SPINE STRIP */}
+          {/* FAR RIGHT EDGE: ARCHITECTURAL CASSETTE CADDY RACK */}
           <nav className="edge-spine-strip" aria-label={t.rackPanel.heading}>
-            {library.slice(0, 6).map((track, idx) => {
-              const skin = getCassetteSkin(track.cassetteSkin, idx);
-              const isActive = track.id === currentTrack?.id;
-              return (
-                <button
-                  key={track.id}
-                  type="button"
-                  className={`edge-spine-tab ${isActive ? 'is-active' : ''}`}
-                  style={{
-                    background: skin.spineBg,
-                    color: skin.spineInk,
-                    borderColor: isActive ? 'var(--accent)' : skin.shellEdge,
-                  }}
-                  title={`${track.title} (${track.artist})`}
-                  aria-label={`${t.stage.playBtn} ${track.title}`}
-                  onClick={() => void loadAndPlayTrack(track, true)}
-                >
-                  <span className="edge-spine-num mono">
-                    {String(idx + 1).padStart(2, '0')}
-                  </span>
-                  <span className="edge-spine-name">{track.title}</span>
-                </button>
-              );
-            })}
+            <div className="edge-spine-tray-head mono">
+              <span>TAPE RACK</span>
+              <span>{String(library.length).padStart(2, '0')}</span>
+            </div>
+            <div className="edge-spine-slots">
+              {library.slice(0, 6).map((track, idx) => {
+                const skin = getCassetteSkin(track.cassetteSkin, idx);
+                const isActive = track.id === currentTrack?.id;
+                return (
+                  <button
+                    key={track.id}
+                    type="button"
+                    className={`edge-spine-tab ${isActive ? 'is-active' : ''}`}
+                    style={{
+                      background: skin.spineBg,
+                      color: skin.spineInk,
+                      borderColor: isActive ? 'var(--accent)' : skin.shellEdge,
+                      ['--stripe-a' as string]: skin.stripeA,
+                      ['--stripe-b' as string]: skin.stripeB,
+                    }}
+                    title={`${track.title} — ${track.artist}`}
+                    aria-label={`${t.stage.playBtn} ${track.title}`}
+                    onClick={() => void loadAndPlayTrack(track, true)}
+                  >
+                    <span className="edge-spine-ribbon" aria-hidden="true" />
+                    <span className="edge-spine-body">
+                      <span className="edge-spine-top">
+                        <span className="edge-spine-num mono">
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <span className="edge-spine-grade mono">{skin.grade}</span>
+                      </span>
+                      <span className="edge-spine-name">{track.title}</span>
+                      <span className="edge-spine-artist">{track.artist}</span>
+                    </span>
+                    {track.coverUrl ? (
+                      <img
+                        src={track.coverUrl}
+                        alt=""
+                        className="edge-spine-thumb"
+                        width={26}
+                        height={26}
+                      />
+                    ) : (
+                      <span className="edge-spine-spool" aria-hidden="true" />
+                    )}
+                  </button>
+                );
+              })}
+              {library.length === 0 && (
+                <div className="edge-spine-empty mono">{t.common.empty}</div>
+              )}
+            </div>
             <button
               type="button"
               className="edge-spine-more mono"
               aria-label={library.length === 0 ? t.topbar.searchBtn : t.stage.rackBtn}
               onClick={() => openDrawerTab(library.length === 0 ? 'search' : 'rack')}
             >
-              {library.length === 0 ? t.stage.moreSearch : t.stage.moreRack}
+              {library.length === 0
+                ? t.stage.moreSearch
+                : `${t.stage.moreRack} (${library.length})`}
             </button>
           </nav>
         </div>
@@ -1813,6 +1896,7 @@ export function App() {
         onSyncPcLibrary={() => void syncPcLibrary()}
         onOpenPcFolder={() => void openPcDownloadFolder()}
         onImportPlaylist={(p) => void handleImportPlaylist(p)}
+        onImportPlaylistFile={(file) => void handleImportPlaylistFile(file)}
         onDeletePlaylist={(id) =>
           setImportedPlaylists((prev) => prev.filter((pl) => pl.id !== id))
         }
